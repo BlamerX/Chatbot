@@ -1,0 +1,10 @@
+.env
+.python-version
+.vscode
+__pycache__
+generated_blogs/
+models/
+*.onnx
+*.gguf
+*.sqlite*
+Session Reports/

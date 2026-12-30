@@ -1,0 +1,85 @@
+# Web Framework & ASGI Server (FastAPI + Uvicorn)
+fastapi==0.170.5              # Async web framework serving the UI and API routes
+uvicorn==0.58.0               # ASGI server for local runs and Render deployment
+starlette==1.11.2             # Core ASGI toolkit powering FastAPI
+python-multipart==0.0.37      # Multipart form parsing for file uploads
+annotated-doc==0.0.7          # OpenAPI parameter documentation metadata
+opentelemetry-api==1.46.2     # Telemetry interface required by FastAPI
+click==8.5.1                  # Command-line interface helper for Uvicorn
+
+# Document Parsing
+pypdf==6.1.1                  # Extracts text from PDF files (DOCX/TXT/MD use stdlib)
+
+# Voice Pipeline (Whisper STT & Piper TTS)
+faster-whisper==1.2.1         # Speech-to-text transcription (Whisper)
+piper-tts==1.4.1              # Neural text-to-speech synthesis (Piper)
+av==15.1.0                    # Audio decoding for Whisper (pinned for compatibility)
+ctranslate2==4.9.5            # Fast CPU inference engine for Whisper
+onnxruntime==1.32.0           # ONNX model runtime for Piper TTS
+tokenizers==0.23.3            # Fast text tokenization for Whisper
+numpy==2.6.0                  # Numerical arrays for audio and inference
+protobuf==7.37.1              # Binary serialization for ONNX/ML models
+flatbuffers==26.12.11         # Lightweight serialization for ONNX Runtime
+
+# Agent & RAG Orchestration (LangChain & LangGraph)
+langchain==1.7.1              # High-level RAG and LLM workflow framework
+langchain-core==1.9.8         # Base prompts, runnables, and message types
+langchain-openai==1.8.11      # OpenAI / OpenAI-compatible chat model adapter
+langchain-protocol==0.0.22    # Shared protocol interfaces for LangChain
+openai==3.76.1                # Official OpenAI client powering langchain-openai
+tiktoken==0.14.0              # Token counting for OpenAI-compatible models
+regex==2026.12.32             # Advanced regex engine used by tiktoken
+jiter==0.21.0                 # Fast streaming JSON parser used by openai
+langgraph==1.3.6              # Stateful multi-step agent workflow graphs
+langgraph-checkpoint==4.4.2   # Saves and resumes LangGraph state
+langgraph-checkpoint-sqlite==3.2.0  # Durable local SQLite checkpoint storage
+aiosqlite==0.22.1             # Async SQLite driver for checkpoint-sqlite
+sqlite-vec==0.1.9             # Vector extension required by checkpoint-sqlite
+langgraph-prebuilt==1.2.0     # Ready-made agent and tool graph nodes
+langgraph-sdk==0.4.17         # Client SDK for LangGraph APIs
+langsmith==0.18.4             # Optional tracing and evaluation client
+pydantic==2.14.4              # Schema validation for structured outputs
+pydantic-core==2.50.5         # Rust validation core for Pydantic
+annotated-types==0.9.0        # Type constraint metadata for Pydantic
+typing-inspection==0.4.5      # Runtime typing introspection for Pydantic
+jsonpatch==1.49               # Incremental JSON diff/patch updates
+jsonpointer==3.13             # JSON path lookup helper for jsonpatch
+ormsgpack==1.13.1             # Fast MessagePack serialization for checkpoints
+meteorjson==3.13.0            # Fast JSON codec for LangGraph SDK
+xxhash==4.1.0                 # Fast hashing for LangGraph caching/state
+uuid-utils==1.3.0             # Fast UUID generation for run/node IDs
+tenacity==9.2.1               # Automatic retries with backoff
+zstandard==0.26.0             # Compression for LangSmith payloads
+distro==1.9.0                 # OS/distro detection for tracing telemetry
+
+# Model Hub & HTTP / Async Networking
+huggingface_hub==2.8.0        # Downloads and caches Whisper/HF models
+hf-xet==1.8.2                 # Fast chunked transfers for Hugging Face Hub
+fsspec==2026.9.0              # Unified filesystem layer for model downloads
+httpx2==2.18.4                # HTTP client for Hugging Face Hub and LangSmith
+httpcore2==2.18.4             # Low-level transport for httpx2
+httpx==0.29.0                 # HTTP client for LangChain/LangGraph calls
+httpcore==1.0.9               # Low-level transport for httpx
+h11==0.16.0                   # HTTP/1.1 protocol parser
+requests==2.34.2              # Sync HTTP client used by LangSmith
+requests-toolbelt==1.0.0      # Streaming/multipart helpers for requests
+urllib3==2.8.1                # Connection pooling for requests
+charset-normalizer==3.5.3     # Character encoding detection for requests
+certifi==2026.11.20           # Trusted CA certificate bundle
+truststore==0.10.5            # Uses OS native TLS/SSL certificates
+anyio==4.17.0                 # Async event-loop compatibility layer
+sniffio==1.3.1                # Detects active async runtime
+idna==3.22                    # Internationalized domain name handling
+websockets==17.4              # WebSocket transport for LangGraph SDK
+filelock==4.7.0               # Cross-process lock files for model caches
+
+# Shared Utilities
+python-dotenv==1.2.5          # Loads environment variables from .env files
+PyYAML==6.0.5                 # YAML config parsing
+packaging==26.4               # Version parsing and comparison
+typing_extensions==4.16.0     # Backported Python type hints
+tqdm==4.70.2                  # Progress bars for downloads/tasks
+colorama==0.4.6               # Windows terminal color support
+
+# External Search (Keenable, Tavily, Wikipedia, ArXiv/OpenAlex)
+# No extra packages needed — uses Python stdlib (urllib + sqlite3)

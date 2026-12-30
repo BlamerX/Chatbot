@@ -1,0 +1,23 @@
+Hybrid Search RAG — Quick Technical Reference (Sample Notes)
+=============================================================
+
+Overview
+--------
+Hybrid Search RAG combines lexical keyword matching with dense semantic vector retrieval to ground language-model answers in verified source passages.
+
+1. Lexical Retrieval (BM25)
+BM25Okapi scores exact term overlap using term frequency saturation (k1=1.5) and document length normalization (b=0.75). It excels on literal identifiers such as control codes (AC-2, IR-4), error strings, and ticket IDs (INC-1042) where dense embeddings can blur tokens together.
+
+2. Dense Semantic Retrieval
+Embedding models such as sentence-transformers/all-MiniLM-L6-v2 map short passages (typically 180-220 tokens with 30-40 token overlap) into 384-dimensional normalized vectors. Cosine similarity finds paraphrased concepts even when query words do not literally appear in the text.
+
+3. Reciprocal Rank Fusion (RRF)
+RRF merges ranked lists from BM25 and dense search without needing compatible raw score scales:
+    RRF(d) = sum over branches i of  w_i / (c + rank_i(d))
+With default constant c=60 and equal weights, a document ranked #1 in dense and #3 in BM25 scores 1/61 + 1/63 = 0.03227, outranking a single-branch #1 result (1/61 = 0.01639).
+
+4. Cross-Encoder Reranking
+A cross-encoder jointly evaluates each (query, passage) pair among the top 30 fused candidates and keeps the top 6 most relevant spans for answer generation.
+
+5. Grounded Generation & Verification
+Answers should emit structured atomic claims citing server-created source IDs ([S1], [S2]). Deterministic checks verify every cited ID and quoted span exists, while entailment verification checks whether each claim is supported, contradicted, or insufficient—abstaining cleanly when evidence is missing.
