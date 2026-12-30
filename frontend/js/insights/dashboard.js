@@ -1,0 +1,193 @@
+// Query insights metrics, live model-status tiles, and resizable sidebar.
+
+function showResult(d) {
+  const turns = conversations[active].turns;
+  const input = turns.reduce(
+    (sum, turn) => sum + (turn.data.usage?.input_tokens || 0),
+    0,
+  );
+  const output = turns.reduce(
+    (sum, turn) => sum + (turn.data.usage?.output_tokens || 0),
+    0,
+  );
+  el("totalinput").textContent = input.toLocaleString();
+  el("totaloutput").textContent = output.toLocaleString();
+  const timeline = el("sessiontimeline");
+  timeline.replaceChildren();
+  const maxTokens = Math.max(
+    1,
+    ...turns.map(
+      (turn) =>
+        (turn.data.usage?.input_tokens || 0) +
+        (turn.data.usage?.output_tokens || 0),
+    ),
+  );
+  turns.slice(-40).forEach((turn) => {
+    const usage = turn.data.usage || {};
+    const stack = document.createElement("div");
+    stack.className = "turn-stack";
+    stack.title =
+      (usage.input_tokens || 0) +
+      " input / " +
+      (usage.output_tokens || 0) +
+      " output estimated tokens";
+    for (const [kind, count] of [
+      ["input", usage.input_tokens || 0],
+      ["output", usage.output_tokens || 0],
+    ]) {
+      const bar = document.createElement("i");
+      bar.className = kind + "-segment";
+      bar.style.height =
+        (count ? Math.max(2, (count / maxTokens) * 16) : 0) + "px";
+      stack.append(bar);
+    }
+    timeline.append(stack);
+  });
+  const total = turns.reduce((sum, turn) => sum + turn.data.latency_ms, 0);
+  el("querycount").textContent = turns.length;
+  el("queryring").style.setProperty(
+    "--ring-angle",
+    turns.length ? Math.min(360, turns.length * 36) + "deg" : "0deg",
+  );
+  const chart = el("spark");
+  chart.replaceChildren();
+  const recent = turns.slice(-20);
+  const maximum = Math.max(1, ...recent.map((turn) => turn.data.latency_ms));
+  recent.forEach((turn) => {
+    const bar = document.createElement("i");
+    bar.style.height =
+      Math.max(8, (turn.data.latency_ms / maximum) * 100) + "%";
+    bar.title = formatDuration(turn.data.latency_ms);
+    chart.append(bar);
+  });
+  el("sparklabel").textContent = recent.length
+    ? recent.length + " recent queries · maximum " + formatDuration(maximum)
+    : "Ask a question to see your activity.";
+  el("avgtime").textContent = turns.length
+    ? formatDuration(total / turns.length)
+    : "—";
+  el("feedbackcount").textContent = turns.filter(
+    (turn) => turn.feedback,
+  ).length;
+  el("bm25stat").textContent = d ? formatDuration(d.latency_ms) : "—";
+  el("bm25bar").style.width = d
+    ? Math.min(
+        100,
+        Math.max(5, (d.latency_ms / Math.max(1, d.latency_ms)) * 100),
+      ) + "%"
+    : "0";
+  el("latency").textContent = d ? formatDuration(d.latency_ms) : "—";
+  el("count").textContent = d ? d.results.length : "—";
+  el("score").textContent = d ? (d.results[0]?.score.toFixed(2) ?? "—") : "—";
+  el("scorelabel").textContent = d?.task
+    ? "Extractive ranking score"
+    : "Best BM25 score";
+  el("methodlabel").textContent = d?.task
+    ? "Extractive · measured"
+    : "BM25 · measured";
+  if (d) {
+    el("dashboard").classList.remove("dash-updated");
+    requestAnimationFrame(() => el("dashboard").classList.add("dash-updated"));
+  }
+}
+async function refreshModelStatus() {
+  const box = el("modelstatus");
+  if (!box) return;
+  try {
+    const r = await fetch("/api/models");
+    if (!r.ok) return;
+    const models = (await r.json()).models || {};
+    const order = [
+      ["text_gen", "Text gen"],
+      ["image_gen", "Image gen"],
+      ["embeddings", "Embeddings"],
+      ["vector_store", "Vector DB"],
+      ["reranking", "Rerank"],
+      ["web_search", "Web search"],
+      ["stt", "Speech STT"],
+      ["tts", "Speech TTS"],
+    ];
+    box.replaceChildren();
+    order.forEach(([key, label]) => {
+      const m = models[key];
+      if (!m) return;
+      const tile = document.createElement("div");
+      const activeCls = m.configured ? "is-active" : "is-pending";
+      tile.className = "model-tile " + activeCls;
+      const statusText = m.status_label || (m.configured ? "Active" : "Planned");
+      tile.title = `${label}: ${m.name || "—"} (${statusText})${m.notes ? "\n" + m.notes : ""}`;
+
+      const top = document.createElement("div");
+      top.className = "model-tile-top";
+      const lEl = document.createElement("span");
+      lEl.className = "model-tile-label";
+      lEl.textContent = label;
+      const dot = document.createElement("span");
+      dot.className = "model-tile-dot";
+      dot.setAttribute("aria-label", statusText);
+      top.append(lEl, dot);
+
+      const nEl = document.createElement("div");
+      nEl.className = "model-tile-name";
+      nEl.textContent = m.name || "—";
+
+      tile.append(top, nEl);
+      box.append(tile);
+    });
+  } catch (e) {
+    box.replaceChildren();
+  }
+}
+
+async function loadExamples() {
+  renderDocs();
+  await Promise.all([refreshSampleDocs(), refreshPastBlogs(), refreshModelStatus()]);
+}
+
+(function initSidebarResizer() {
+  const handle = el("sidebar-resizer");
+  if (!handle) return;
+  const saved = Number(localStorage.getItem("querylab_sidebar_width"));
+  if (Number.isFinite(saved) && saved >= 220 && saved <= 560) {
+    document.documentElement.style.setProperty("--right-width", saved + "px");
+  }
+  let dragging = false;
+  handle.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    handle.classList.add("dragging");
+    handle.setPointerCapture(e.pointerId);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const width = Math.max(220, Math.min(560, Math.round(e.clientX)));
+    document.documentElement.style.setProperty("--right-width", width + "px");
+    localStorage.setItem("querylab_sidebar_width", String(width));
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("dragging");
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+  handle.addEventListener("dblclick", () => {
+    document.documentElement.style.setProperty("--right-width", "300px");
+    localStorage.setItem("querylab_sidebar_width", "300");
+  });
+})();
+el("insighttoggle").onclick = () => {
+  const body = el("insightbody");
+  body.hidden = !body.hidden;
+  el("insighttoggle").textContent = body.hidden ? "⌄" : "⌃";
+  el("insighttoggle").setAttribute("aria-expanded", String(!body.hidden));
+};
+el("activitytoggle").onclick = () => {
+  const body = el("activitybody");
+  body.hidden = !body.hidden;
+  el("activitytoggle").textContent = body.hidden ? "⌄" : "⌃";
+  el("activitytoggle").setAttribute("aria-expanded", String(!body.hidden));
+};

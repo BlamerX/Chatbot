@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>QueryLab — Hybrid RAG</title>
+    <link rel="stylesheet" href="/static/styles.css?v=21">
+</head>
+
+<body>
+    <div class="layout">
+        <main class="main">
+            <section class="card chatcard">
+                <div class="chatheading">
+                    <div class="task-activity">
+                        <div class="task-activity-head"><span><span class="activity-beacon"></span> Session
+                                activity</span><span class="estimated-label">Estimated tokens</span><button
+                                id="activitytoggle" type="button" aria-expanded="true"
+                                aria-label="Toggle session activity">⌃</button></div>
+                        <div id="activitybody">
+                            <div id="sessiontimeline" class="session-timeline" aria-label="Session token timeline">
+                            </div>
+                            <div class="activity-numbers"><span>↑ <b id="totalinput">0</b> input</span><span>↓ <b
+                                        id="totaloutput">0</b> output</span><span>Avg <b
+                                        id="avgtime">—</b></span><span>Feedback <b id="feedbackcount">0</b></span></div>
+                            <div class="activity-chart">
+                                <div class="spark-chart" id="spark"></div><small id="sparklabel" class="dash-empty">No
+                                    queries yet</small>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="chatlog" id="answer" aria-live="polite"></div>
+                <div class="composer">
+                    <div id="queuedqueries" class="queue-strip" hidden></div>
+                    <div id="selectedtools" class="selected-tools"></div><textarea id="query" class="query"
+                        placeholder="Ask anything about your sources…"></textarea>
+                    <div class="row">
+                        <div class="toolwrap"><button id="plus" class="plus" type="button"
+                                aria-label="Add search sources" aria-expanded="false">+</button><button type="button"
+                                class="active-web" id="webchip" aria-label="Disable web search">◎ Web search
+                                ×</button><button type="button" class="active-web" id="researchchip"
+                                aria-label="Disable deep research">⌕ Deep research ×</button><button type="button"
+                                class="active-web" id="wikichip" aria-label="Disable Wikipedia search">W Wikipedia
+                                ×</button><button type="button" class="active-web" id="arxivchip"
+                                aria-label="Disable ArXiv search">§ ArXiv ×</button><span hidden
+                                id="toolsummary"></span>
+                            <div class="toolmenu" id="toolmenu"><label class="menu-action menu-upload"><span
+                                        class="menu-icon">↥</span> Add files<input id="file" type="file" multiple
+                                        accept=".txt,.md,.docx,.pdf"></label><label class="menu-action"><span
+                                        class="menu-icon">◎</span> Web search<input type="checkbox" id="websearch"
+                                        style="margin-left:auto"></label><label class="menu-action"><span
+                                        class="menu-icon">⌕</span> Deep research<input type="checkbox" id="deepresearch"
+                                        style="margin-left:auto"></label><label class="menu-action"><span
+                                        class="menu-icon">W</span> Wikipedia<input type="checkbox" id="wikisearch"
+                                        style="margin-left:auto"></label><label class="menu-action"><span
+                                        class="menu-icon">§</span> ArXiv<input type="checkbox" id="arxivsearch"
+                                        style="margin-left:auto"></label>
+                                <div class="menu-divider"></div>
+                                <details class="menu-group">
+                                    <summary><span class="menu-icon">◇</span> Analysis tools</summary>
+                                    <div class="flyout"><button type="button" class="menu-action" id="pluscompare"><span
+                                                class="menu-icon">⇄</span> Compare documents</button><button
+                                            type="button" class="menu-action" id="plussummarize"><span
+                                                class="menu-icon">≡</span> Summarize documents</button><button
+                                            type="button" class="menu-action" id="plusexport"><span
+                                                class="menu-icon">↓</span> Export conversation</button></div>
+                                </details>
+                                <div class="menu-divider"></div>
+                                <details class="menu-group">
+                                    <summary><span class="menu-icon">▤</span> Documents</summary>
+                                    <div class="flyout">
+                                        <div id="docs" class="doclist"></div>
+                                        <p id="docname" class="muted">No documents yet — use + → Add files</p>
+                                        <div class="menu-divider"></div>
+                                        <p class="muted" style="font-weight:700;margin-top:6px">Sample documents</p>
+                                        <div id="sampledocs" class="doclist"></div>
+                                        <p id="samplestatus" class="muted">Optional — select to attach to this chat only.</p>
+                                    </div>
+                                </details>
+                                <details class="menu-group">
+                                    <summary><span class="menu-icon">◫</span> Previous conversations</summary>
+                                    <div class="flyout">
+                                        <div id="contextlist" class="context-list"></div>
+                                    </div>
+                                </details>
+                            </div><small id="status" class="composer-status" aria-live="polite"></small>
+                        </div>
+                        <div class="composer-actions"><button type="button" id="mic" class="voice-button"
+                                aria-label="Dictate question" aria-pressed="false">🎙</button><button id="ask"
+                                aria-label="Send message">↑</button></div>
+                    </div>
+                </div>
+            </section>
+        </main>
+        <aside class="right-panel">
+            <aside class="card sidebar">
+                <div class="sidebar-brand"><span class="brand-icon">Q</span>
+                    <h2>QueryLab</h2>
+                </div>
+                <nav class="sidebar-nav" aria-label="QueryLab tools"><button type="button" id="newchat"
+                        class="nav-item"><span class="nav-symbol">＋</span>New chat</button><button
+                        type="button" class="nav-item" data-tool="compare"><span class="nav-symbol">⇄</span>Compare
+                        documents</button><button type="button" class="nav-item" data-tool="summarize"><span
+                            class="nav-symbol">≡</span>Summarize documents</button><button type="button"
+                        class="nav-item" data-tool="blog"><span class="nav-symbol">✎</span>Blog writer</button></nav>
+                <div class="recent-heading">Recent conversations</div>
+                <div id="history" class="history"></div><small>History lasts until this page is refreshed.</small>
+            </aside>
+            <section class="card" id="dashboard">
+                <div class="dashboard-title">
+                    <h2>Query insights</h2><button id="insighttoggle" type="button" aria-expanded="true"
+                        aria-label="Toggle query insights">⌃</button>
+                </div>
+                <div id="insightbody">
+                    <p class="dashboard-sub">Explore how quickly QueryLab retrieves evidence.</p>
+                    <div class="dash-grid">
+                        <div class="dash-card"><small>Time</small><b id="latency">—</b><span class="dash-foot">Last</span></div>
+                        <div class="dash-card"><small>Evidence</small><b id="count">—</b><span class="dash-foot">Passages</span></div>
+                        <div class="dash-card"><small>Score</small><b id="score">—</b><span class="dash-foot" id="scorelabel">BM25</span></div>
+                    </div>
+                    <div class="insight-strip">
+                        <div class="ring compact-ring" id="queryring">
+                            <div class="ring-inner"><b id="querycount">0</b></div>
+                        </div>
+                        <div class="insight-strip-meta">
+                            <div class="chart-row"><label id="methodlabel">BM25 · measured</label><b id="bm25stat">—</b></div>
+                            <div class="mini-track"><i id="bm25bar"></i></div>
+                        </div>
+                    </div>
+                    <div id="modelstatus" class="model-status-grid" aria-label="Configured models"></div>
+                </div>
+            </section>
+        </aside>
+        <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize sidebar (double-click to reset)"></div>
+    </div>
+    <footer>QueryLab · FastAPI · In-memory document processing</footer>
+    <div id="docviewer" class="doc-viewer" role="dialog" aria-modal="true" aria-labelledby="docviewertitle" hidden>
+        <div class="doc-viewer-panel">
+            <aside class="doc-viewer-side">
+                <h3>Documents</h3>
+                <div id="docviewerlist" class="doc-viewer-list"></div>
+            </aside>
+            <section class="doc-viewer-main">
+                <header class="doc-viewer-head"
+                    style="position:static;height:auto;border-bottom:1px solid #d9d1c2;background:#f5efe3;padding:14px 18px">
+                    <div class="doc-viewer-titlewrap">
+                        <div class="doc-viewer-titleline"><span id="docviewerbadge" class="file-badge txt">TXT</span>
+                            <h2 id="docviewertitle">Select a document</h2>
+                        </div>
+                        <div id="docviewermeta" class="doc-viewer-meta"></div>
+                    </div>
+                    <div class="doc-viewer-actions"><button type="button" id="docviewertoggle"
+                            aria-pressed="false">Include in chat</button><button type="button" id="docviewercopy">Copy
+                            text</button><button type="button" id="docviewerclose" class="viewer-close"
+                            aria-label="Close document viewer">×</button></div>
+                </header>
+                <div class="doc-viewer-toolbar"><input type="search" id="docviewersearch"
+                        placeholder="Find in document…" aria-label="Find in document"><span id="docviewerhits"
+                        class="doc-viewer-hits"></span></div>
+                <div id="docviewerbody" class="doc-viewer-body"></div>
+            </section>
+        </div>
+    </div>
+    <script src="/static/js/core/helpers.js?v=22" defer></script>
+    <script src="/static/js/core/markdown.js?v=22" defer></script>
+    <script src="/static/js/core/state.js?v=23" defer></script>
+    <script src="/static/js/core/stream.js?v=22" defer></script>
+    <script src="/static/js/voice/speech.js?v=22" defer></script>
+    <script src="/static/js/documents/viewer.js?v=22" defer></script>
+    <script src="/static/js/documents/samples.js?v=22" defer></script>
+    <script src="/static/js/insights/dashboard.js?v=22" defer></script>
+    <script src="/static/js/blog_writer/workflow.js?v=22" defer></script>
+    <script src="/static/js/blog_writer/studio.js?v=23" defer></script>
+    <script src="/static/js/chat/chat.js?v=23" defer></script>
+</body>
+
+</html>
