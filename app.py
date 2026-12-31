@@ -24,10 +24,20 @@ from backend.checkpointer import (
     inspect_thread_history,
     inspect_thread_state,
 )
-from backend.llm_apis import MODEL_REGISTRY
+from backend.embeddings import get_embedding_config
+from backend.hybrid_search import (
+    clear_vector_collection,
+    get_component_health,
+    get_hybrid_status,
+    index_documents_to_vector_store,
+    run_hybrid_query,
+)
+from backend.llm_apis import MODEL_REGISTRY, get_available_providers, get_cooldown_status, get_last_used_models
 from backend.llm_apis.image_gen import image_provider_configured
 from backend.rag_graph import rag_graph_app
+from backend.reranking import get_reranker_config
 from backend.retrieval import run_search
+from backend.vector_store import get_vector_store_config
 from backend.sidebar.blog_writer import app as blog_graph_app, stream_blog_writer
 from backend.sidebar.blog_writer.graph import build_initial_state
 from backend.sidebar.blog_writer.reducer import OUTPUT_DIR as BLOG_OUTPUT_DIR
@@ -92,35 +102,97 @@ async def health():
 @app.get("/api/models")
 async def list_models():
     """Return the centralized model/provider registry with non-secret live status."""
-    has_openai = bool(os.getenv("OPENAI_API_KEY", "").strip())
     has_image_provider = image_provider_configured()
     has_tavily = bool(os.getenv("TAVILY_API_KEY", "").strip())
-    has_qdrant = bool(os.getenv("QDRANT_URL", "").strip())
-    has_cohere = bool(os.getenv("COHERE_API_KEY", "").strip())
+    emb_cfg = get_embedding_config()
+    qd_cfg = get_vector_store_config()
+    rr_cfg = get_reranker_config()
 
-    def _status(key: str) -> tuple[bool, str]:
+    last_used_map = get_last_used_models()
+    comp_health = get_component_health()
+    cooldowns = get_cooldown_status()
+    latest_llm = max(
+        (
+            {**info, "role": role_name}
+            for role_name, info in last_used_map.items()
+            if isinstance(info, dict) and info.get("model")
+        ),
+        key=lambda item: float(item.get("timestamp") or 0.0),
+        default=None,
+    )
+
+    def _status(key: str) -> tuple[bool, str, list[dict[str, object]] | None]:
         if key in ("text_gen", "blog_writer", "router", "research"):
-            return has_openai, ("Active" if has_openai else "Needs key")
+            chain = get_available_providers(key)
+            if not chain:
+                return False, "Needs key", []
+            extra = len(chain) - 1
+            active_item = (latest_llm if key == "text_gen" and latest_llm else last_used_map.get(key)) or chain[0]
+            label = f"{active_item['provider']}" + (f" (+{extra} fallback)" if extra else "")
+            return True, label, chain
         if key == "image_gen":
-            return has_image_provider, ("Cloudflare configured" if has_image_provider else "Optional")
+            return has_image_provider, ("Cloudflare configured" if has_image_provider else "Optional"), None
         if key == "web_search":
-            return True, ("Tavily + Keenable" if has_tavily else "Keenable (keyless)")
+            return True, ("Tavily + Keenable" if has_tavily else "Keenable (keyless)"), None
         if key == "vector_store":
-            return has_qdrant, ("Configured" if has_qdrant else "Planned")
+            cnt = qd_cfg.get("chunk_count", 0)
+            return qd_cfg["configured"], f"{qd_cfg['collection']} ({cnt} chunks)", None
         if key == "reranking":
-            return has_cohere, ("Cohere active" if has_cohere else "Planned")
+            label = " -> ".join(rr_cfg["chain"])
+            return rr_cfg["configured"], label, None
         if key == "embeddings":
-            return False, "Planned"
+            return emb_cfg["configured"], (f"{emb_cfg['provider']} active" if emb_cfg["configured"] else f"Needs {emb_cfg['provider'].upper()} key"), None
         if key in ("stt", "tts"):
-            return True, "Local"
-        return False, "Planned"
+            return True, "Local", None
+        return False, "Planned", None
 
     out = {}
     for key, cfg in MODEL_REGISTRY.items():
         row = asdict(cfg)
-        configured, status_label = _status(key)
+        configured, status_label, chain = _status(key)
         row["configured"] = configured
         row["status_label"] = status_label
+        if chain is not None:
+            last_used = latest_llm if (key == "text_gen" and latest_llm) else last_used_map.get(key)
+            if last_used:
+                row["provider"] = last_used["provider"]
+                row["name"] = last_used["model"]
+                row["last_used"] = last_used
+            elif chain:
+                row["provider"] = chain[0]["provider"]
+                row["name"] = chain[0]["model"]
+            row["fallback_chain"] = chain
+        elif key == "embeddings":
+            row["provider"] = emb_cfg["provider"]
+            row["name"] = emb_cfg["model"]
+        elif key == "reranking":
+            top = rr_cfg["chain"][0] if rr_cfg.get("chain") else "rrf_passthrough"
+            row["name"] = (
+                rr_cfg["cohere_model"]
+                if top == "cohere"
+                else (rr_cfg["jina_model"] if top == "jina" else "rrf_passthrough")
+            )
+        # Honest 4-state health indicator: ok | degraded | error | configured | unconfigured
+        if not configured:
+            row["health"] = "unconfigured"
+            row["health_detail"] = "API key or local setup missing."
+        elif key in ("text_gen", "blog_writer", "router", "research"):
+            active_prov = row.get("provider")
+            if active_prov and cooldowns.get(active_prov):
+                row["health"] = "degraded"
+                row["health_detail"] = f"{active_prov} in cooldown ({cooldowns[active_prov]}s); switching to fallback."
+            elif row.get("last_used"):
+                row["health"] = "ok"
+                row["health_detail"] = f"Verified on last call via {row['provider']}/{row['name']}."
+            else:
+                row["health"] = "configured"
+                row["health_detail"] = "Key configured — not yet probed in this server session."
+        elif key in comp_health:
+            row["health"] = comp_health[key]["state"]
+            row["health_detail"] = comp_health[key]["detail"]
+        else:
+            row["health"] = "configured"
+            row["health_detail"] = "Configured — not yet called in this server session."
         out[key] = row
     return {"models": out}
 
@@ -290,6 +362,64 @@ def _run_search_job(data, job):
         return {"error": "Generation stopped."}, 409
     finally:
         jobs.finish(*job)
+
+@app.get("/api/rag/status")
+async def rag_status():
+    """Return live non-secret configuration status for SQLite vectors, embeddings, and reranking."""
+    return get_hybrid_status()
+
+
+@app.post("/api/rag/index")
+async def rag_index(request: Request):
+    """Chunk, embed (locked provider), and upsert documents into local SQLite vector store."""
+    data = await _read_json(request)
+    docs = data.get("documents") if isinstance(data, dict) else None
+    if not isinstance(docs, list) or not docs:
+        return JSONResponse({"error": "Provide a non-empty 'documents' list."}, status_code=400)
+    collection = data.get("collection") if isinstance(data.get("collection"), str) else None
+    try:
+        return await run_in_threadpool(index_documents_to_vector_store, docs, collection=collection)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except Exception as exc:
+        logger.exception("Hybrid index failed")
+        return JSONResponse({"error": f"Indexing failed: {exc}"}, status_code=502)
+
+
+@app.post("/api/rag/clear")
+async def rag_clear(request: Request):
+    """Clear a local SQLite vector collection to allow switching embedding providers cleanly."""
+    data = await _read_json(request)
+    collection = data.get("collection") if isinstance(data, dict) and isinstance(data.get("collection"), str) else None
+    return await run_in_threadpool(clear_vector_collection, collection)
+
+
+@app.post("/api/rag/query")
+async def rag_query(request: Request):
+    """Run Render-safe Hybrid Search: BM25 + SQLite dense -> RRF (c=60) -> Cohere/Jina rerank."""
+    data = await _read_json(request)
+    query = data.get("query") if isinstance(data, dict) else None
+    if not isinstance(query, str) or not query.strip():
+        return JSONResponse({"error": "Provide a non-empty 'query' string."}, status_code=400)
+    docs = data.get("documents") if isinstance(data.get("documents"), list) else []
+    web_results = data.get("web_results") if isinstance(data.get("web_results"), list) else None
+    collection = data.get("collection") if isinstance(data.get("collection"), str) else None
+    try:
+        return await run_in_threadpool(
+            run_hybrid_query,
+            query.strip(),
+            docs,
+            web_results=web_results,
+            top_k_sources=int(data.get("top_k_sources") or 10),
+            top_k_llm=int(data.get("top_k_llm") or 6),
+            collection=collection,
+        )
+    except Exception as exc:
+        logger.exception("Hybrid query failed")
+        return JSONResponse({"error": f"Hybrid query failed: {exc}"}, status_code=502)
+
 
 @app.post("/api/search")
 async def search(request: Request):
@@ -465,9 +595,16 @@ async def search_stream(request: Request):
             plan = state_acc["plan"]
             plan_dict = plan.model_dump() if hasattr(plan, "model_dump") else (plan if isinstance(plan, dict) else {})
             mode = state_acc["mode"] or "closed_book"
+            blog_last = get_last_used_models().get("blog_writer")
+            model_used = (
+                {"role": "blog_writer", "provider": blog_last["provider"], "model": blog_last["model"]}
+                if blog_last
+                else None
+            )
             meta = {
                 "thread_id": thread_id,
                 "checkpointer": CHECKPOINTER_BACKEND,
+                "model_used": model_used,
                 "results": results,
                 "usage": {
                     "input_tokens": math.ceil(len(query) / 4),

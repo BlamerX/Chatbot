@@ -1,13 +1,23 @@
-"""Centralized model names, provider types, and clients for all QueryLab workflows."""
+"""Centralized model names, multi-provider configs, and fallback clients for QueryLab."""
 
-from backend.llm_apis.client import clear_llm_cache, get_chat_llm
+from backend.llm_apis.client import (
+    FallbackChatLLM,
+    clear_cooldowns,
+    clear_llm_cache,
+    get_available_providers,
+    get_chat_llm,
+    get_cooldown_status,
+    get_last_used_models,
+)
 from backend.llm_apis.models import (
     BLOG_WRITER_MODEL,
     EMBEDDING_DIMENSIONS,
     EMBEDDING_MODEL,
     IMAGE_GEN_MODEL,
+    LLM_PROVIDERS,
     MODEL_REGISTRY,
     RERANK_MODEL,
+    ROLE_FALLBACK_CHAINS,
     STT_MODEL,
     TEXT_GEN_MODEL,
     TTS_MODEL_PATH,
@@ -15,22 +25,35 @@ from backend.llm_apis.models import (
     WEB_SEARCH_FALLBACK,
     WEB_SEARCH_PRIMARY,
     ModelConfig,
+    ProviderConfig,
+    get_configured_providers,
+    resolve_provider_order,
 )
 
 __all__ = [
     "BLOG_WRITER_MODEL",
     "EMBEDDING_DIMENSIONS",
     "EMBEDDING_MODEL",
+    "FallbackChatLLM",
     "IMAGE_GEN_MODEL",
+    "LLM_PROVIDERS",
     "MODEL_REGISTRY",
     "ModelConfig",
+    "ProviderConfig",
     "RERANK_MODEL",
+    "ROLE_FALLBACK_CHAINS",
     "STT_MODEL",
     "TEXT_GEN_MODEL",
     "TTS_MODEL_PATH",
     "VECTOR_STORE_PROVIDER",
     "WEB_SEARCH_FALLBACK",
     "WEB_SEARCH_PRIMARY",
+    "clear_cooldowns",
     "clear_llm_cache",
+    "get_available_providers",
     "get_chat_llm",
+    "get_configured_providers",
+    "get_cooldown_status",
+    "get_last_used_models",
+    "resolve_provider_order",
 ]

@@ -23,6 +23,8 @@ from typing_extensions import TypedDict
 
 from backend import jobs
 from backend.checkpointer import get_checkpointer
+from backend.hybrid_search import fuse_and_rerank, run_hybrid_query
+from backend.llm_apis import get_available_providers, get_last_used_models
 from backend.llm_apis.code_response import is_code_request, synthesize_code_response
 from backend.sidebar.compare_documents import run_compare_documents
 from backend.sidebar.summarize_documents import run_summarize_documents
@@ -63,6 +65,9 @@ class RagState(TypedDict, total=False):
     arxiv_status: str
     usage: Dict[str, Any]
     latency_ms: float
+    model_used: Optional[Dict[str, Any]]
+    hybrid_stages: List[str]
+    reranker_used: str
     error: Optional[str]
     status_code: int
 
@@ -158,33 +163,51 @@ def _route_after_prepare(state: RagState) -> str:
 
 
 def _bm25_retrieve_node(state: RagState, config: RunnableConfig) -> dict:
+    """Global Hybrid Search node: parallel (BM25 || SQLite Dense) -> RRF (c=60) -> Rerank API."""
     jobs.check(config)
-    """Sparse lexical retrieval (BM25). Placeholder stage before dense Qdrant + RRF + rerank."""
     runtime = _cfg_runtime(config)
-    passages = runtime.get("passages") or []
-    sources = runtime.get("sources") or []
-    tokens = runtime.get("tokens") or []
-    tokenize = runtime.get("tokenize") or (lambda v: re.findall(r"\b\w+\b", v.lower()))
+    documents = runtime.get("documents") or []
+    query = state.get("query") or ""
+    if not documents:
+        return {"results": [], "hybrid_stages": ["no_docs"], "reranker_used": "none"}
 
-    average = (sum(map(len, tokens)) / len(tokens) or 1) if tokens else 1
-    terms = set(tokenize(state.get("query") or "")) - QUERY_STOPWORDS
-    frequency = Counter(word for words in tokens for word in set(words))
+    # Skip dense/rerank on compare/summarize since those nodes analyze all passages directly.
+    if state.get("task") in ("compare", "summarize"):
+        return {"results": [], "hybrid_stages": ["skipped_for_task"], "reranker_used": "none"}
 
-    results = []
-    for index, words in enumerate(tokens):
-        counts = Counter(words)
-        score = 0.0
-        for term in terms:
-            count = counts[term]
-            if count:
-                inverse = math.log(1 + (len(tokens) - frequency[term] + 0.5) / (frequency[term] + 0.5))
-                score += inverse * count * 2.5 / (count + 1.5 * (0.25 + 0.75 * len(words) / average))
-        if score:
-            results.append(
-                {"id": index + 1, "text": passages[index], "source": sources[index], "score": round(score, 3)}
-            )
-    results.sort(key=lambda result: result["score"], reverse=True)
-    return {"results": results[:5]}
+    # If external tools will run next, fuse once after external results arrive (saves rerank calls!).
+    will_run_external = bool(state.get("use_web") or state.get("use_wiki") or state.get("use_arxiv"))
+    hybrid = run_hybrid_query(
+        query,
+        documents,
+        top_k_sources=10,
+        top_k_llm=6,
+    )
+    if will_run_external:
+        runtime["doc_hybrid_hits"] = hybrid.get("sources") or []
+    formatted = []
+    for idx, item in enumerate(hybrid.get("sources") or [], start=1):
+        score_val = item.get("rerank_score")
+        if score_val is None:
+            score_val = item.get("rrf_score")
+        if score_val is None:
+            score_val = item.get("score") or 0.0
+        formatted.append(
+            {
+                "id": int(item["id"]) if str(item.get("id", "")).isdigit() else idx,
+                "text": item.get("text", ""),
+                "source": item.get("source", "Document"),
+                "score": round(float(score_val), 4),
+                "rrf_score": item.get("rrf_score"),
+                "rerank_score": item.get("rerank_score"),
+                "channels": item.get("channels") or [],
+            }
+        )
+    return {
+        "results": formatted,
+        "hybrid_stages": hybrid.get("stages") or [],
+        "reranker_used": hybrid.get("reranker_used") or "none",
+    }
 
 
 def _route_after_retrieve(state: RagState) -> str:
@@ -223,7 +246,12 @@ def _summarize_node(state: RagState, config: RunnableConfig) -> dict:
     )
     if err is not None:
         return {"error": err.get("error", "Summarization failed."), "status_code": err_status}
-    return {"task_answer": task_answer, "results": results}
+    model_used = None
+    if results and results[0].get("provider") == "LLM Summary":
+        lu = get_last_used_models().get("text_gen")
+        if lu:
+            model_used = {"role": "text_gen", "provider": lu["provider"], "model": lu["model"]}
+    return {"task_answer": task_answer, "results": results, "model_used": model_used}
 
 
 def _external_tools_node(state: RagState, config: RunnableConfig) -> dict:
@@ -292,11 +320,37 @@ def _external_tools_node(state: RagState, config: RunnableConfig) -> dict:
         arxiv_status = f"ArXiv: {arxiv_provider} · {len(arxiv_results)} papers"
         results.extend(arxiv_results)
 
+    stages = list(state.get("hybrid_stages") or [])
+    reranker_used = state.get("reranker_used") or "none"
+
+    # Re-fuse doc hits + external web/wiki/arxiv results through the global RRF + Rerank pipeline.
+    if (state.get("use_web") or state.get("use_wiki") or state.get("use_arxiv")) and state.get("task") not in ("compare", "summarize"):
+        doc_items = [r for r in results if not r.get("url")]
+        ext_items = [r for r in results if r.get("url")]
+        if ext_items:
+            fused = fuse_and_rerank(query, [doc_items, ext_items], top_k=12)
+            results = []
+            for idx, item in enumerate(fused["items"], start=1):
+                score_val = item.get("rerank_score")
+                if score_val is None:
+                    score_val = item.get("rrf_score")
+                if score_val is None:
+                    score_val = item.get("score") or 0.0
+                row = dict(item)
+                row["score"] = round(float(score_val), 4)
+                if not row.get("id"):
+                    row["id"] = idx
+                results.append(row)
+            stages.extend([f"ext_fuse:{len(ext_items)}", *fused["stages"]])
+            reranker_used = fused["reranker_used"]
+
     return {
         "results": results,
         "web_status": web_status,
         "wiki_status": wiki_status,
         "arxiv_status": arxiv_status,
+        "hybrid_stages": stages,
+        "reranker_used": reranker_used,
     }
 
 
@@ -337,10 +391,14 @@ def _finalize_node(state: RagState, config: RunnableConfig) -> dict:
     if state.get("task") == "research":
         answer = build_research_brief(query, results, runtime.get("research_options"))
 
+    model_used = state.get("model_used")
     if not state.get("task") and is_code_request(query):
-        if os.getenv("OPENAI_API_KEY", "").strip():
+        if get_available_providers("text_gen"):
             try:
                 answer = synthesize_code_response(query, results)
+                lu = get_last_used_models().get("text_gen")
+                if lu:
+                    model_used = {"role": "text_gen", "provider": lu["provider"], "model": lu["model"]}
             except Exception:
                 logging.getLogger(__name__).exception("Structured code response synthesis failed")
                 answer = "Code generation is temporarily unavailable. Retrieved evidence follows.\n\n" + answer
@@ -354,6 +412,7 @@ def _finalize_node(state: RagState, config: RunnableConfig) -> dict:
     return {
         "answer": answer,
         "usage": usage,
+        "model_used": model_used,
         "latency_ms": round((time.perf_counter() - started) * 1000, 2),
         "status_code": 200,
     }
@@ -426,6 +485,9 @@ def run_rag_graph(data: dict, thread_id: Optional[str] = None) -> Tuple[Dict[str
         "usage": final.get("usage", {}),
         "task": final.get("task"),
         "latency_ms": final.get("latency_ms", 0.0),
+        "model_used": final.get("model_used"),
+        "hybrid_stages": final.get("hybrid_stages") or [],
+        "reranker_used": final.get("reranker_used") or "none",
         "web_status": final.get("web_status", ""),
         "wiki_status": final.get("wiki_status", ""),
         "arxiv_status": final.get("arxiv_status", ""),
