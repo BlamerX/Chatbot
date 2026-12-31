@@ -15,7 +15,7 @@ import logging
 import math
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from backend.embeddings import embed_texts, get_embedding_config
 from backend.reranking import get_reranker_config, rerank_passages
@@ -47,11 +47,15 @@ def get_hybrid_defaults() -> dict:
     rrf_k = max(1, int((os.getenv("HYBRID_RRF_K") or "60").strip() or "60"))
     top_k_sources = max(1, int((os.getenv("HYBRID_TOP_K_SOURCES") or "10").strip() or "10"))
     top_k_llm = max(1, int((os.getenv("HYBRID_TOP_K_LLM") or "6").strip() or "6"))
+    chunk_chars = max(200, int((os.getenv("HYBRID_CHUNK_CHARS") or "1000").strip() or "1000"))
+    chunk_overlap = max(0, min(chunk_chars // 2, int((os.getenv("HYBRID_CHUNK_OVERLAP") or "150").strip() or "150")))
     auto_index = (os.getenv("HYBRID_AUTO_INDEX") or "true").strip().lower() in ("1", "true", "yes", "on")
     return {
         "rrf_k": rrf_k,
         "top_k_sources": top_k_sources,
         "top_k_llm": top_k_llm,
+        "chunk_chars": chunk_chars,
+        "chunk_overlap": chunk_overlap,
         "auto_index": auto_index,
     }
 
@@ -70,24 +74,94 @@ def _doc_hash(doc: Dict[str, Any]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def chunk_documents(documents: List[Dict[str, str]], *, chunk_chars: int = 1200) -> List[Dict[str, Any]]:
-    chunks: List[Dict[str, Any]] = []
+_RECURSIVE_SEPARATORS = ("\n## ", "\n# ", "\n\n", "\n", ". ", " ")
+
+
+def _recursive_split_text(text: str, chunk_chars: int, overlap: int) -> Iterator[str]:
+    """Lazily split text on natural boundaries (headings -> paragraphs -> sentences -> words) with overlap."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return
+    if len(cleaned) <= chunk_chars:
+        yield cleaned
+        return
+
+    # Break into natural segments using the coarsest separator that actually splits the text.
+    segments: List[str] = [cleaned]
+    for sep in _RECURSIVE_SEPARATORS:
+        if sep in cleaned:
+            raw_parts = cleaned.split(sep)
+            rebuilt = []
+            for idx, part in enumerate(raw_parts):
+                piece = (sep.lstrip("\n") + part) if (idx > 0 and sep.startswith("\n#")) else (part + (sep if (idx < len(raw_parts) - 1 and sep in (". ",)) else ""))
+                piece = piece.strip()
+                if piece:
+                    rebuilt.append(piece)
+            if len(rebuilt) > 1:
+                segments = rebuilt
+                break
+
+    step = max(1, chunk_chars - overlap)
+    buf = ""
+    for seg in segments:
+        if len(seg) > chunk_chars:
+            if buf:
+                yield buf
+                buf = ""
+            for offset in range(0, len(seg), step):
+                piece = seg[offset : offset + chunk_chars].strip()
+                if piece:
+                    yield piece
+                if offset + chunk_chars >= len(seg):
+                    break
+            continue
+        candidate = f"{buf}\n\n{seg}".strip() if buf else seg
+        if len(candidate) <= chunk_chars:
+            buf = candidate
+        else:
+            if buf:
+                yield buf
+            tail = buf[-overlap:].lstrip() if (overlap and buf) else ""
+            merged = f"{tail} {seg}".strip() if tail else seg
+            if len(merged) <= chunk_chars:
+                buf = merged
+            else:
+                buf = seg
+    if buf:
+        yield buf
+
+
+def iter_document_chunks(
+    documents: Iterable[Dict[str, str]],
+    *,
+    chunk_chars: Optional[int] = None,
+    overlap: Optional[int] = None,
+) -> Iterator[Dict[str, Any]]:
+    """True lazy chunk generator yielding bounded overlapping chunks (default 1000 chars / 150 overlap)."""
+    defaults = get_hybrid_defaults()
+    size = int(chunk_chars if chunk_chars is not None else defaults["chunk_chars"])
+    ov = max(0, min(size // 2, int(overlap if overlap is not None else defaults["chunk_overlap"])))
     cid = 1
     for doc in documents:
+        if not isinstance(doc, dict):
+            continue
         name = str(doc.get("name") or "Document")
         text = str(doc.get("text") or "").strip()
         if not text:
             continue
-        for part in re.split(r"\n{2,}|(?<=[.!?])\s+", text):
-            part = part.strip()
-            if not part:
-                continue
-            for offset in range(0, len(part), chunk_chars):
-                piece = part[offset : offset + chunk_chars].strip()
-                if piece:
-                    chunks.append({"id": cid, "source": name, "text": piece, "doc_type": "document"})
-                    cid += 1
-    return chunks
+        for piece in _recursive_split_text(text, size, ov):
+            yield {"id": cid, "source": name, "text": piece, "doc_type": "document"}
+            cid += 1
+
+
+def chunk_documents(
+    documents: Iterable[Dict[str, str]],
+    *,
+    chunk_chars: Optional[int] = None,
+    overlap: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Materialize overlapping chunks from `iter_document_chunks()` (backward-compatible helper)."""
+    return list(iter_document_chunks(documents, chunk_chars=chunk_chars, overlap=overlap))
 
 
 def bm25_search(query: str, chunks: List[Dict[str, Any]], *, top_k: int = 30) -> List[Dict[str, Any]]:
@@ -182,6 +256,8 @@ def get_hybrid_status() -> dict:
         "vector_store": get_vector_store_config(),
         "reranking": get_reranker_config(),
         "rrf_k": defaults["rrf_k"],
+        "chunk_chars": defaults["chunk_chars"],
+        "chunk_overlap": defaults["chunk_overlap"],
         "top_k_sources": defaults["top_k_sources"],
         "top_k_llm": defaults["top_k_llm"],
         "auto_index": defaults["auto_index"],
@@ -225,9 +301,7 @@ def index_documents_to_vector_store(
         ):
             skipped += 1
             continue
-        doc_chunks = chunk_documents([doc])
-        if doc_chunks:
-            pending_docs.append((dh, doc, doc_chunks))
+        pending_docs.append((dh, doc))
 
     if not pending_docs:
         return {
@@ -241,10 +315,24 @@ def index_documents_to_vector_store(
 
     total_indexed = 0
     dims = 0
-    for dh, doc, doc_chunks in pending_docs:
+    for dh, doc in pending_docs:
         doc_count = 0
-        for i in range(0, len(doc_chunks), batch_size):
-            batch = doc_chunks[i : i + batch_size]
+        batch: List[Dict[str, Any]] = []
+        # Stream chunks lazily in bounded batches so full-corpus chunk lists never accumulate in RAM.
+        for chunk in iter_document_chunks([doc]):
+            batch.append(chunk)
+            if len(batch) >= batch_size:
+                vectors, meta = embed_texts([c["text"] for c in batch], input_type="passage")
+                dims = meta.get("dimensions") or dims
+                doc_count += upsert_chunks(
+                    batch,
+                    vectors,
+                    collection=vs_cfg["collection"],
+                    embedding_provider=emb_cfg["provider"],
+                    embedding_model=emb_cfg["model"],
+                )
+                batch.clear()
+        if batch:
             vectors, meta = embed_texts([c["text"] for c in batch], input_type="passage")
             dims = meta.get("dimensions") or dims
             doc_count += upsert_chunks(

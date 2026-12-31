@@ -115,8 +115,10 @@ def stream_blog_writer(
     inputs = build_initial_state(
         topic=topic, as_of=as_of, blog_options=blog_options, documents=documents
     )
-    for event in app.stream(inputs, config={"configurable": {"thread_id": tid}, "max_concurrency": 2}, stream_mode="updates"):
+    for event in app.stream(inputs, config={"configurable": {"thread_id": tid}, "max_concurrency": 2}, stream_mode="updates", subgraphs=True):
         jobs.check({"configurable": {"thread_id": tid}})
+        if isinstance(event, tuple):
+            _, event = event
         if isinstance(event, dict):
             for node_name, update in event.items():
                 yield node_name, update if isinstance(update, dict) else {}

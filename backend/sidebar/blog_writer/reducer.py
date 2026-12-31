@@ -16,6 +16,7 @@ from backend.llm_apis import get_chat_llm
 from backend.llm_apis.image_gen import generate_image_bytes, image_provider_configured
 from backend.sidebar.blog_writer.prompts import DECIDE_IMAGES_SYSTEM
 from backend.sidebar.blog_writer.schemas import GlobalImagePlan, State
+from backend.tools.visuals import normalize_mermaid
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent.parent
 OUTPUT_DIR = ROOT_DIR / "generated_blogs"
@@ -36,14 +37,49 @@ def merge_content(state: State, config: RunnableConfig) -> dict:
     return {"merged_md": merged_md}
 
 
+def _sanitize_svg(raw_svg: str) -> str:
+    """Validate and accept only safe standalone static <svg>...</svg> markup."""
+    svg = (raw_svg or "").strip()
+    if svg.startswith("```"):
+        svg = re.sub(r"^```(?:svg|xml)?\s*|\s*```$", "", svg, flags=re.IGNORECASE).strip()
+    if not svg or len(svg) > 20_000:
+        return ""
+    lower = svg.lower()
+    if not ("<svg" in lower and "</svg>" in lower):
+        return ""
+    blocked = (
+        "<script", "</script", "<foreignobject", "<iframe", "<object", "<embed",
+        "javascript:", "data:text/html", "xlink:href=\"http", "href=\"http", "href='http",
+    )
+    if any(tok in lower for tok in blocked):
+        return ""
+    if re.search(r"\bon[a-z]+\s*=", lower):
+        return ""
+    if "xmlns=" not in lower:
+        svg = re.sub(r"<svg\b", '<svg xmlns="http://www.w3.org/2000/svg"', svg, count=1, flags=re.IGNORECASE)
+    return svg
+
+
+def _clean_mermaid(raw_mermaid: str) -> str:
+    return normalize_mermaid(raw_mermaid)
+
+
 def decide_images(state: State, config: RunnableConfig) -> dict:
     jobs.check(config)
-    if not image_provider_configured() or re.search(r"\b(?:text.only|no images|without images|no illustrations)\b", state["topic"], re.I):
+    if re.search(r"\b(?:text.only|no images|without images|no illustrations)\b", state["topic"], re.I):
         return {"md_with_placeholders": state["merged_md"], "image_specs": []}
+    flux_ready = image_provider_configured()
     planner = get_chat_llm("blog_writer").with_structured_output(GlobalImagePlan)
     merged_md = state["merged_md"]
     plan = state["plan"]
     assert plan is not None
+
+    availability_note = (
+        "All three visual formats are available: mermaid, svg, and flux_image. "
+        "Apply the decision rule honestly for each visual — use mermaid or svg if it can represent the visual clearly instead of generating a FLUX image."
+        if flux_ready
+        else "Cloudflare FLUX image generation is NOT configured right now. Choose ONLY kind='mermaid' or kind='svg' (or return no visuals if neither fits)."
+    )
 
     try:
         image_plan = planner.invoke(
@@ -52,21 +88,34 @@ def decide_images(state: State, config: RunnableConfig) -> dict:
                 HumanMessage(
                     content=(
                         f"Blog kind: {plan.blog_kind}\n"
-                        f"Topic: {state['topic']}\n\n"
+                        f"Topic: {state['topic']}\n"
+                        f"{availability_note}\n\n"
                         f"Section IDs: {[(task.id, task.title) for task in plan.tasks]}\n"
-                        "Choose images for existing sections.\n\n"
+                        "Choose visuals for existing sections.\n\n"
                         f"{merged_md}"
                     )
                 ),
             ]
         )
     except Exception:
-        logging.getLogger(__name__).warning("Optional image planning failed")
+        logging.getLogger(__name__).warning("Optional visual planning failed")
         return {"md_with_placeholders": merged_md, "image_specs": []}
     jobs.check(config)
 
     task_ids = {task.id for task in plan.tasks}
-    specs = [spec for spec in image_plan.images if spec.section_id in task_ids][:2]
+    specs = []
+    for spec in image_plan.images:
+        if spec.section_id not in task_ids:
+            continue
+        if spec.kind == "flux_image" and (not flux_ready or not (spec.prompt or "").strip()):
+            continue
+        if spec.kind == "mermaid" and not _clean_mermaid(spec.diagram_code):
+            continue
+        if spec.kind == "svg" and not _sanitize_svg(spec.diagram_code):
+            continue
+        specs.append(spec)
+        if len(specs) >= 3:
+            break
     if not specs:
         return {"md_with_placeholders": merged_md, "image_specs": []}
 
@@ -119,13 +168,44 @@ def generate_and_place_images(state: State, config: RunnableConfig) -> dict:
     for spec in image_specs:
         jobs.check(config)
         placeholder = spec["placeholder"]
-        digest = hashlib.sha256(spec["prompt"].encode("utf-8")).hexdigest()[:20]
+        kind = spec.get("kind") or "flux_image"
+        alt = spec.get("alt") or "Visual"
+        caption = spec.get("caption") or ""
+
+        if kind == "mermaid":
+            code = _clean_mermaid(spec.get("diagram_code") or "")
+            if code:
+                block = f"```mermaid\n{code}\n```\n*{caption}*" if caption else f"```mermaid\n{code}\n```"
+                md = md.replace(placeholder, block)
+            else:
+                md = md.replace(placeholder, "")
+            continue
+
+        if kind == "svg":
+            svg = _sanitize_svg(spec.get("diagram_code") or "")
+            if not svg:
+                md = md.replace(placeholder, "")
+                continue
+            digest = hashlib.sha256(svg.encode("utf-8")).hexdigest()[:20]
+            filename = f"{digest}.svg"
+            out_path = images_dir / filename
+            if not out_path.exists():
+                out_path.write_text(svg, encoding="utf-8")
+            img_md = f"![{alt}](images/{filename})\n*{caption}*" if caption else f"![{alt}](images/{filename})"
+            md = md.replace(placeholder, img_md)
+            continue
+
+        prompt = (spec.get("prompt") or "").strip()
+        if not prompt:
+            md = md.replace(placeholder, "")
+            continue
+        digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:20]
         filename = f"{digest}.jpg"
         out_path = images_dir / filename
 
         if not out_path.exists():
             try:
-                img_bytes = generate_image_bytes(spec["prompt"])
+                img_bytes = generate_image_bytes(prompt)
                 jobs.check(config)
                 out_path.write_bytes(img_bytes)
             except jobs.JobCancelled:
@@ -135,7 +215,7 @@ def generate_and_place_images(state: State, config: RunnableConfig) -> dict:
                 md = md.replace(placeholder, "")
                 continue
 
-        img_md = f"![{spec['alt']}](images/{filename})\n*{spec['caption']}*"
+        img_md = f"![{alt}](images/{filename})\n*{caption}*" if caption else f"![{alt}](images/{filename})"
         md = md.replace(placeholder, img_md)
 
     jobs.check(config)

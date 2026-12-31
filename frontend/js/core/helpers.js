@@ -36,6 +36,9 @@ Object.assign(icons, {
     "<rect x='3' y='4' width='7' height='16' rx='2'/><rect x='14' y='4' width='7' height='16' rx='2'/><path d='M6 8h1M6 12h1M17 8h1M17 12h1'/>",
   summarize: "<path d='M4 5h16M4 10h16M4 15h10M4 20h7'/>",
   blog: "<path d='M4 4h10v4H4zM4 12h16M4 16h12M4 20h8M17 4l3 3-6 6-3 0 0-3z'/>",
+  chat: "<path d='M4 5h16v11H9l-5 4V5z'/><path d='M8 9h8M8 12h6'/>",
+  slides: "<rect x='3' y='4' width='18' height='12' rx='2'/><path d='M8 20h8M12 16v4M7 9h5M7 12h10'/>",
+  quiz: "<rect x='4' y='3' width='16' height='18' rx='2'/><path d='M8 8h8M8 12h8M8 16h5'/><circle cx='16' cy='16' r='1.5'/>",
   research:
     "<circle cx='11' cy='11' r='6'/><path d='m20 20-4.2-4.2M11 8v6M8 11h6'/>",
   download: "<path d='M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4'/>",

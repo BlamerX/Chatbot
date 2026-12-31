@@ -1,29 +1,16 @@
-"""Sidebar agent: Summarize Documents (LLM-grounded summary via llm_apis + extractive fallback)."""
+"""Sidebar agent: Summarize Documents (delegates to global backend.summarizer + extractive fallback)."""
 
 from collections import Counter
 import logging
 
-from langchain_core.messages import HumanMessage, SystemMessage
-
-from backend.llm_apis import get_available_providers, get_chat_llm
+from backend.llm_apis import get_available_providers
+from backend.summarizer import summarize_text
 
 logger = logging.getLogger(__name__)
 
-SUMMARIZE_SYSTEM = """You are a precise document summarization assistant.
-
-Summarize ONLY the facts contained in the provided evidence passages.
-Rules:
-- Format cleanly with:
-  1. A concise Executive Summary (2-4 sentences).
-  2. Bullet-point Key Takeaways organized clearly.
-  3. A brief Per-Document Highlights section when multiple documents are provided.
-- Every factual claim must cite its source marker exactly as given (e.g., [1: filename.pdf]).
-- Do NOT invent facts outside the provided excerpts.
-"""
-
 
 def run_summarize_documents(documents, passages, sources, tokens, stopwords):
-    """Select key passages per document and summarize via LLM (with extractive fallback)."""
+    """Select key passages per document and summarize via global summarizer (with extractive fallback)."""
     if not documents:
         return None, None, {"error": "Select a document to summarize."}, 400
 
@@ -62,30 +49,23 @@ def run_summarize_documents(documents, passages, sources, tokens, stopwords):
     if not results:
         return "No readable passages found in the selected documents.", [], None, 200
 
-    # Try grounded LLM summary via centralized multi-provider backend.llm_apis
+    # Delegate grounded LLM summary to the single global backend.summarizer module.
     if has_llm:
         evidence_block = "\n\n".join(
             f"[{r['id']}: {r['source']}]\n{r['text']}" for r in results[:16]
         )
-        try:
-            response = get_chat_llm("text_gen", temperature=0.2, timeout=45.0).invoke(
-                [
-                    SystemMessage(content=SUMMARIZE_SYSTEM),
-                    HumanMessage(
-                        content=(
-                            f"Selected documents ({len(seen_names)}): {', '.join(sorted(seen_names))}\n\n"
-                            f"Evidence passages:\n{evidence_block}"
-                        )
-                    ),
-                ]
-            )
-            text = (response.content or "").strip()
-            if text:
-                return text, results, None, 200
-        except Exception:
-            logger.exception("LLM summarize failed; falling back to extractive summary")
-            for r in results:
-                r["provider"] = "Extractive (fallback)"
+        title_hint = f"Selected documents ({len(seen_names)}): {', '.join(sorted(seen_names))}"
+        text, _ = summarize_text(
+            evidence_block,
+            mode="document",
+            title_hint=f"{title_hint}\n\nEvidence passages:",
+            temperature=0.2,
+            timeout=45.0,
+        )
+        if text:
+            return text, results, None, 200
+        for r in results:
+            r["provider"] = "Extractive (fallback)"
 
     # Reliable extractive fallback (zero API key / offline / timeout)
     intro = "Extractive summary of the selected documents."

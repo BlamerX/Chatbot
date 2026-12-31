@@ -9,27 +9,29 @@ from typing import Annotated, List, Literal, Optional, TypedDict
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend.tools.visuals import MermaidSource
+
 
 class Task(BaseModel):
-    id: int = Field(ge=1)
-    title: str = Field(min_length=1, max_length=160)
+    id: int = Field(ge=1, description='One-based unique identifier in presentation order.')
+    title: str = Field(min_length=1, max_length=160, description='Concise descriptive title.')
     goal: str = Field(..., min_length=1, max_length=500, description="One sentence describing what the reader should do/understand.")
-    bullets: List[str] = Field(..., min_length=3, max_length=6)
+    bullets: List[str] = Field(..., min_length=3, max_length=6, description='Concise distinct points supporting the section or slide.')
     target_words: int = Field(..., ge=40, le=550, description="Target words for the section.")
 
-    tags: List[str] = Field(default_factory=list)
-    requires_research: bool = False
-    requires_citations: bool = False
-    requires_code: bool = False
+    tags: List[str] = Field(default_factory=list, description='Short relevant topic labels.')
+    requires_research: bool = Field(default=False, description='Whether this section needs external evidence.')
+    requires_citations: bool = Field(default=False, description='Whether supplied evidence must be cited.')
+    requires_code: bool = Field(default=False, description='Whether a working code example is needed.')
 
 
 class Plan(BaseModel):
-    blog_title: str = Field(min_length=1, max_length=200)
-    audience: str = Field(min_length=1, max_length=150)
-    tone: str = Field(min_length=1, max_length=100)
-    blog_kind: Literal["explainer", "tutorial", "news_roundup", "comparison", "system_design", "analysis", "narrative", "listicle", "review"] = "explainer"
-    constraints: List[str] = Field(default_factory=list)
-    tasks: List[Task] = Field(min_length=1, max_length=9)
+    blog_title: str = Field(min_length=1, max_length=200, description='Concise title of the complete article.')
+    audience: str = Field(min_length=1, max_length=150, description='Intended readers and their knowledge level.')
+    tone: str = Field(min_length=1, max_length=100, description='Writing style appropriate to the user selection.')
+    blog_kind: Literal["explainer", "tutorial", "news_roundup", "comparison", "system_design", "analysis", "narrative", "listicle", "review"] = Field(default="explainer", description='Article structure suited to the topic.')
+    constraints: List[str] = Field(default_factory=list, description='Explicit writing and grounding constraints.')
+    tasks: List[Task] = Field(min_length=1, max_length=9, description='Ordered section tasks with unique sequential IDs.')
 
     @model_validator(mode="after")
     def unique_task_ids(self):
@@ -39,47 +41,72 @@ class Plan(BaseModel):
 
 
 class EvidenceItem(BaseModel):
-    title: str
-    url: str
-    published_at: Optional[str] = None  # ISO "YYYY-MM-DD" preferred
-    snippet: Optional[str] = None
-    source: Optional[str] = None
+    title: str = Field(description='Concise descriptive title.')
+    url: str = Field(description='Exact source link or supplied document reference.')
+    published_at: Optional[str] = Field(default=None, description='Publication date in ISO YYYY-MM-DD format when available.')  # ISO "YYYY-MM-DD" preferred
+    snippet: Optional[str] = Field(default=None, description='Actual supporting source excerpt.')
+    source: Optional[str] = Field(default=None, description='Source origin or provider.')
 
 
 class RouterDecision(BaseModel):
-    needs_research: bool
-    mode: Literal["closed_book", "hybrid", "open_book"]
-    reason: str
-    queries: List[str] = Field(default_factory=list, max_length=10)
-    max_results_per_query: int = Field(5, ge=1, le=5)
-    recency_days: int = Field(45, ge=1, le=3650)
+    needs_research: bool = Field(description='Whether external evidence is needed.')
+    mode: Literal["closed_book", "hybrid", "open_book"] = Field(description='Research strategy appropriate to the topic and source availability.')
+    reason: str = Field(description='Brief reason for the routing decision.')
+    queries: List[str] = Field(default_factory=list, max_length=10, description='Distinct focused search queries.')
+    max_results_per_query: int = Field(5, ge=1, le=5, description='Maximum search results requested per query.')
+    recency_days: int = Field(45, ge=1, le=3650, description='Relevant publication lookback in days.')
 
 
 class EvidencePack(BaseModel):
-    evidence: List[EvidenceItem] = Field(default_factory=list, max_length=20)
+    evidence: List[EvidenceItem] = Field(default_factory=list, max_length=20, description='Retrieved evidence supporting the requested topic.')
 
 
 class ImageSpec(BaseModel):
-    section_id: int = Field(ge=1)
-    alt: str = Field(min_length=1, max_length=200)
-    caption: str = Field(min_length=1, max_length=300)
-    prompt: str = Field(min_length=1, max_length=2048)
-    placeholder: str = ""
+    section_id: int = Field(ge=1, description='ID of the article section receiving this visual.')
+    kind: Literal["flux_image", "mermaid", "svg"] = Field(
+        default="flux_image",
+        description=(
+            "Choose 'mermaid' or 'svg' whenever this visual can be represented clearly as a diagram/vector "
+            "instead of a raster image. Choose 'flux_image' only for rich illustrative/editorial scenes."
+        ),
+    )
+    alt: str = Field(min_length=1, max_length=200, description='Concise accessible description of the visual.')
+    caption: str = Field(min_length=1, max_length=300, description='Short explanation of the visual takeaway.')
+    prompt: str = Field(default="", max_length=2048, description="Image prompt (required when kind='flux_image').")
+    diagram_code: str = Field(
+        default="",
+        max_length=6000,
+        description="Raw Mermaid syntax (kind='mermaid') or clean standalone <svg>...</svg> markup (kind='svg').",
+    )
+    diagram_lines: List[str] = Field(default_factory=list, max_length=150, description='One literal Mermaid statement per line, without Markdown fences.')
+    placeholder: str = Field(default="", description='Optional internal placement marker.')
+
+    @model_validator(mode="after")
+    def validate_visual(self):
+        if self.kind == "mermaid":
+            source = MermaidSource(diagram_lines=self.diagram_lines, diagram_code=self.diagram_code)
+            self.diagram_lines = source.diagram_lines
+            self.diagram_code = source.diagram_code
+        elif self.kind == "svg" and not self.diagram_code.strip():
+            raise ValueError("SVG requires diagram_code.")
+        elif self.kind == "flux_image" and not self.prompt.strip():
+            raise ValueError("FLUX requires an image prompt.")
+        return self
 
 
 class GlobalImagePlan(BaseModel):
-    images: List[ImageSpec] = Field(default_factory=list, max_length=2)
+    images: List[ImageSpec] = Field(default_factory=list, max_length=3, description='Visuals to place in the finished article.')
 
 
 class BlogOptions(BaseModel):
-    source_mode: Literal["web", "document"] = "web"
-    tone: str = Field(default="", max_length=100)
-    length: Literal["short", "medium", "long"] = "medium"
+    source_mode: Literal["web", "document"] = Field(default="web", description='Select web research or document-only grounding.')
+    tone: str = Field(default="", max_length=100, description='Writing style appropriate to the user selection.')
+    length: Literal["short", "medium", "long"] = Field(default="medium", description='Requested article length category.')
 
 class BlogRequest(BaseModel):
-    topic: str = Field(min_length=1, max_length=1000)
-    as_of: date = Field(default_factory=date.today)
-    options: BlogOptions = Field(default_factory=BlogOptions)
+    topic: str = Field(min_length=1, max_length=1000, description='User-supplied subject, preserving its intent.')
+    as_of: date = Field(default_factory=date.today, description='Date used for time-sensitive research.')
+    options: BlogOptions = Field(default_factory=BlogOptions, description='Validated user configuration.')
 
     @field_validator("topic")
     @classmethod

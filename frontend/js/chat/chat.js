@@ -6,11 +6,23 @@ function renderTurns(preserveScroll = false) {
   const prevScrollTop = log.scrollTop;
   log.replaceChildren();
   const blogStudio = isBlogStudioChat(chat);
+  const slideStudio = typeof isSlideDeckStudioChat === "function" && isSlideDeckStudioChat(chat);
+  const quizStudio = typeof isQuizStudioChat === "function" && isQuizStudioChat(chat);
   const chatcard = document.querySelector(".chatcard");
-  chatcard.classList.toggle("blog-studio-mode", blogStudio);
+  chatcard.classList.toggle("blog-studio-mode", blogStudio || slideStudio || quizStudio);
   if (blogStudio) {
     chatcard.classList.remove("empty-chat");
     renderBlogStudio(chat, log);
+    return;
+  }
+  if (slideStudio) {
+    chatcard.classList.remove("empty-chat");
+    renderSlideDeckStudio(chat, log);
+    return;
+  }
+  if (quizStudio) {
+    chatcard.classList.remove("empty-chat");
+    renderQuizStudio(chat, log);
     return;
   }
   const isEmpty = !chat.turns.length && !chat.pendingQuery;
@@ -559,7 +571,11 @@ function updateCount() {
         ? "Compare documents"
         : chat.task === "blog"
           ? "Blog writer"
-          : chat.task === "research"
+          : chat.task === "slides"
+            ? "Slide deck"
+            : chat.task === "quiz"
+              ? "Quiz studio"
+              : chat.task === "research"
             ? "Deep research"
             : "Summarize documents",
       () => {
@@ -586,6 +602,8 @@ const navIcons = {
   compare: "compare",
   summarize: "summarize",
   blog: "blog",
+  slides: "slides",
+  quiz: "quiz",
   research: "research",
   export: "download",
 };
@@ -598,12 +616,16 @@ function activateTask(tool, dedicated) {
       ? "Compare documents"
       : tool === "blog"
         ? "Blog writer"
-        : tool === "research"
+        : tool === "slides"
+          ? "Slide deck"
+          : tool === "quiz"
+            ? "Quiz studio"
+            : tool === "research"
           ? "Deep research"
           : "Summarize documents";
   if (
     conversations[active].pending ||
-    (dedicated && (conversations[active].turns.length || (conversations[active].isBlogChat && tool !== "blog")))
+    (dedicated && (conversations[active].turns.length || (conversations[active].isBlogChat && tool !== "blog") || (conversations[active].isSlideChat && tool !== "slides") || (conversations[active].isQuizChat && tool !== "quiz")))
   ) {
     conversations.push({
       title,
@@ -640,9 +662,23 @@ function activateTask(tool, dedicated) {
       if (conversations[active] === chat && isBlogStudioChat(chat)) renderTurns();
     });
   }
+  if (chat.task === "slides") {
+    chat.isSlideChat = true;
+    chat.slideSourceMode = chat.slideSourceMode || "web";
+    chat.slideCount = chat.slideCount || 8;
+    chat.slideTheme = chat.slideTheme || "warm_paper";
+    chat.slideTab = chat.slideTab || "slides";
+  }
+  if (chat.task === "quiz") {
+    chat.isQuizChat = true;
+    chat.quizSourceMode = chat.quizSourceMode || "web";
+    chat.quizNumQuestions = chat.quizNumQuestions || 8;
+    chat.quizDifficulty = chat.quizDifficulty || "medium";
+    chat.quizTab = chat.quizTab || "quiz";
+  }
   updateCount();
   toggleTools(false);
-  if (chat.turns.length && chat.task !== "blog") el("query").focus();
+  if (chat.turns.length && chat.task !== "blog" && chat.task !== "slides" && chat.task !== "quiz") el("query").focus();
 }
 document.querySelectorAll("[data-tool]").forEach((button) => {
   button.onclick = () => activateTask(button.dataset.tool, true);
@@ -807,7 +843,8 @@ function buildSearchPayload(chat, query) {
 function syncStopControl() {
   const button = el("stop-generation");
   const chat = conversations[active];
-  button.hidden = !chat.pending || isBlogStudioChat(chat);
+  const inStudio = isBlogStudioChat(chat) || (typeof isSlideDeckStudioChat === "function" && isSlideDeckStudioChat(chat)) || (typeof isQuizStudioChat === "function" && isQuizStudioChat(chat));
+  button.hidden = !chat.pending || inStudio;
   el("ask").hidden = !button.hidden;
   button.disabled = Boolean(chat.stopping);
   button.title = chat.stopping ? "Stopping…" : "Stop generation";
@@ -867,7 +904,7 @@ async function runQueuedOrNew(chat, job) {
   chat.workflowEvents = [];
   chat.workflowStartedAt = performance.now();
   chat.openCitationId = null;
-  if (chat.turns.length === 0 && payload.task === "blog") {
+  if (chat.turns.length === 0 && (payload.task === "blog" || payload.task === "slides" || payload.task === "quiz")) {
     chat.title = query;
     renderHistory();
   }
@@ -876,9 +913,13 @@ async function runQueuedOrNew(chat, job) {
     el("status").textContent =
       payload.task === "blog"
         ? "Routing blog topic…"
-        : chat.queue.length
-          ? "Searching… (" + chat.queue.length + " queued)"
-          : "Searching…";
+        : payload.task === "slides"
+          ? "Routing slide deck topic…"
+          : payload.task === "quiz"
+            ? "Retrieving passages for quiz…"
+            : chat.queue.length
+              ? "Searching… (" + chat.queue.length + " queued)"
+              : "Searching…";
   }
   const started = performance.now();
   const progress = setInterval(() => {
@@ -937,7 +978,7 @@ async function runQueuedOrNew(chat, job) {
       openCitationId: null,
       animate: false,
     });
-    if (chat.turns.length === 1) chat.title = d.blog_meta?.title || query;
+    if (chat.turns.length === 1) chat.title = d.blog_meta?.title || d.slide_meta?.deck_title || d.quiz_meta?.title || query;
     renderHistory();
     renderContext();
     if (conversations[active] === chat) {

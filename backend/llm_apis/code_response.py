@@ -41,7 +41,7 @@ class CodeExample(BaseModel):
         return self
 
 class CodeResponse(BaseModel):
-    introduction: str
+    introduction: str = Field(description='Short introduction directly addressing the coding request.')
     solution: CodeExample = Field(description="One complete solution that directly performs the requested task, including all required code")
     citation_ids: list[int] = Field(description="Only IDs of retrieved sources actually used")
 

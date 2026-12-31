@@ -35,20 +35,44 @@ function renderContext() {
     list.append(row);
   });
 }
+function historyTopicTitle(raw) {
+  const title = String(raw || "New conversation").trim();
+  const cleaned = title.replace(/^(?:please\s+)?(?:can you\s+|could you\s+|i want you to\s+)?(?:create|generate|write|explain|describe|provide|make|show|tell me|compare|summarize)\s+(?:me\s+)?(?:an?\s+|the\s+)?/i, "")
+    .replace(/^(?:what is|what are|how does|how do|how to)\s+/i, "")
+    .replace(/^(?:sample code|a blog|blog post|slide deck|a quiz|quiz)\s+(?:on|about|for|to)\s+/i, "");
+  const words = (cleaned || title).split(/\s+/).filter(Boolean).slice(0, 5);
+  const label = words.join(" ").replace(/[:;,?!]+$/, "");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 function renderHistory() {
-  el("history").replaceChildren();
+  const list = el("history");
+  list.replaceChildren();
   const items = conversations
     .map((chat, index) => ({ chat, index }))
     .filter((item) => item.chat.turns.length || item.chat.pending || (item.chat.blogTopic && item.chat.blogTopic.trim()) || item.index === active)
     .reverse();
   items.forEach(({ chat, index }) => {
     const btn = document.createElement("button");
-    const prefix = chat.pending ? "● " : "";
-    btn.textContent = prefix + chat.title;
-    btn.title = chat.pending ? chat.title + " (running…)" : chat.title;
+    const task = chat.isBlogChat ? "blog" : chat.isSlideChat ? "slides" : chat.isQuizChat ? "quiz" : "chat";
+    const type = {blog: "Blog writer", slides: "Slide deck", quiz: "Quiz studio", chat: "Chat"}[task];
+    const symbol = icon(task);
+    symbol.classList.add("history-type-icon");
+    const label = document.createElement("span");
+    label.className = "history-title";
+    label.textContent = historyTopicTitle(chat.title);
+    btn.append(symbol, label);
+    if (chat.pending) {
+      const dot = document.createElement("span");
+      dot.className = "history-running-dot";
+      dot.setAttribute("aria-label", "Running");
+      btn.append(dot);
+    }
+    btn.title = `${type}: ${chat.title}${chat.pending ? " (running)" : ""}`;
+    btn.setAttribute("aria-label", btn.title);
     btn.className = (index === active ? "active" : "") + (chat.pending ? " is-pending" : "");
     btn.onclick = () => switchChat(index);
-    el("history").append(btn);
+    list.append(btn);
   });
 }
 function switchChat(index) {
@@ -78,6 +102,8 @@ el("newchat").onclick = () => {
   if (!conversations[active].turns.length && !conversations[active].pending && !(conversations[active].blogTopic && conversations[active].blogTopic.trim())) {
     conversations[active].task = null;
     conversations[active].isBlogChat = false;
+    conversations[active].isQuizChat = false;
+    conversations[active].isSlideChat = false;
     conversations[active].title = "New conversation";
     el("query").value = "";
     renderHistory();
