@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
-import os
+import hashlib
+import logging
 from pathlib import Path
 import re
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
-from backend.llm_apis import IMAGE_GEN_MODEL, get_chat_llm
+from backend import jobs
+from backend.llm_apis import get_chat_llm
+from backend.llm_apis.image_gen import generate_image_bytes, image_provider_configured
 from backend.sidebar.blog_writer.prompts import DECIDE_IMAGES_SYSTEM
 from backend.sidebar.blog_writer.schemas import GlobalImagePlan, State
 
@@ -17,81 +21,73 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent.parent
 OUTPUT_DIR = ROOT_DIR / "generated_blogs"
 
 
-def merge_content(state: State) -> dict:
+def merge_content(state: State, config: RunnableConfig) -> dict:
+    jobs.check(config)
     plan = state["plan"]
     if plan is None:
         raise ValueError("merge_content called without plan.")
+    section_ids = [section_id for section_id, _ in state["sections"]]
+    expected_ids = [task.id for task in plan.tasks]
+    if sorted(section_ids) != sorted(expected_ids):
+        raise ValueError("The generated article has missing or duplicate sections.")
     ordered_sections = [md for _, md in sorted(state["sections"], key=lambda x: x[0])]
     body = "\n\n".join(ordered_sections).strip()
     merged_md = f"# {plan.blog_title}\n\n{body}\n"
     return {"merged_md": merged_md}
 
 
-def decide_images(state: State) -> dict:
+def decide_images(state: State, config: RunnableConfig) -> dict:
+    jobs.check(config)
+    if not image_provider_configured() or re.search(r"\b(?:text.only|no images|without images|no illustrations)\b", state["topic"], re.I):
+        return {"md_with_placeholders": state["merged_md"], "image_specs": []}
     planner = get_chat_llm("blog_writer").with_structured_output(GlobalImagePlan)
     merged_md = state["merged_md"]
     plan = state["plan"]
     assert plan is not None
 
-    image_plan = planner.invoke(
-        [
-            SystemMessage(content=DECIDE_IMAGES_SYSTEM),
-            HumanMessage(
-                content=(
-                    f"Blog kind: {plan.blog_kind}\n"
-                    f"Topic: {state['topic']}\n\n"
-                    "Insert placeholders + propose image prompts.\n\n"
-                    f"{merged_md}"
-                )
-            ),
-        ]
-    )
+    try:
+        image_plan = planner.invoke(
+            [
+                SystemMessage(content=DECIDE_IMAGES_SYSTEM),
+                HumanMessage(
+                    content=(
+                        f"Blog kind: {plan.blog_kind}\n"
+                        f"Topic: {state['topic']}\n\n"
+                        f"Section IDs: {[(task.id, task.title) for task in plan.tasks]}\n"
+                        "Choose images for existing sections.\n\n"
+                        f"{merged_md}"
+                    )
+                ),
+            ]
+        )
+    except Exception:
+        logging.getLogger(__name__).warning("Optional image planning failed")
+        return {"md_with_placeholders": merged_md, "image_specs": []}
+    jobs.check(config)
 
-    return {
-        "md_with_placeholders": image_plan.md_with_placeholders,
-        "image_specs": [img.model_dump() for img in image_plan.images],
+    task_ids = {task.id for task in plan.tasks}
+    specs = [spec for spec in image_plan.images if spec.section_id in task_ids][:2]
+    if not specs:
+        return {"md_with_placeholders": merged_md, "image_specs": []}
+
+    # Keep the original blog text intact. Place optional illustrations after
+    # section headings in order, using stable placeholders controlled here.
+    lines = merged_md.splitlines()
+    section_positions = {
+        task.id: lines.index(f"## {task.title}")
+        for task in plan.tasks if f"## {task.title}" in lines
     }
-
-
-def _gemini_generate_image_bytes(prompt: str) -> bytes:
-    """Optional Gemini image generation (requires google-genai + GOOGLE_API_KEY)."""
-    from google import genai
-    from google.genai import types
-
-    api_key = os.environ.get("GOOGLE_API_KEY")
-    if not api_key:
-        raise RuntimeError("GOOGLE_API_KEY is not set.")
-
-    client = genai.Client(api_key=api_key)
-    resp = client.models.generate_content(
-        model=IMAGE_GEN_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_modalities=["IMAGE"],
-            safety_settings=[
-                types.SafetySetting(
-                    category="HARM_CATEGORY_DANGEROUS_CONTENT",
-                    threshold="BLOCK_ONLY_HIGH",
-                )
-            ],
-        ),
-    )
-
-    parts = getattr(resp, "parts", None)
-    if not parts and getattr(resp, "candidates", None):
-        try:
-            parts = resp.candidates[0].content.parts
-        except Exception:
-            parts = None
-    if not parts:
-        raise RuntimeError("No image content returned (safety/quota/SDK change).")
-
-    for part in parts:
-        inline = getattr(part, "inline_data", None)
-        if inline and getattr(inline, "data", None):
-            return inline.data
-
-    raise RuntimeError("No inline image bytes found in response.")
+    insertions = []
+    for index, spec in enumerate(specs):
+        spec.placeholder = f"[[IMAGE_{index + 1}]]"
+        position = section_positions.get(spec.section_id, 0) + 1
+        insertions.append((position, spec.placeholder))
+    for position, placeholder in sorted(insertions, reverse=True):
+        lines[position:position] = ["", placeholder, ""]
+    return {
+        "md_with_placeholders": "\n".join(lines),
+        "image_specs": [spec.model_dump() for spec in specs],
+    }
 
 
 def _safe_slug(title: str) -> str:
@@ -101,50 +97,48 @@ def _safe_slug(title: str) -> str:
     return s or "blog"
 
 
-def generate_and_place_images(state: State) -> dict:
+def generate_and_place_images(state: State, config: RunnableConfig) -> dict:
+    jobs.check(config)
     plan = state["plan"]
     assert plan is not None
 
     md = state.get("md_with_placeholders") or state["merged_md"]
     image_specs = state.get("image_specs", []) or []
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    md_path = OUTPUT_DIR / f"{_safe_slug(plan.blog_title)}.md"
+    output_dir = jobs.blog_dir(OUTPUT_DIR, config['configurable']['thread_id'])
+    output_dir.mkdir(parents=True, exist_ok=True)
+    md_path = output_dir / f"{_safe_slug(plan.blog_title)}.md"
 
     if not image_specs:
         md_path.write_text(md, encoding="utf-8")
         return {"final": md}
 
-    images_dir = OUTPUT_DIR / "images"
+    images_dir = output_dir / "images"
     images_dir.mkdir(exist_ok=True)
 
     for spec in image_specs:
+        jobs.check(config)
         placeholder = spec["placeholder"]
-        filename = Path(spec["filename"]).name
+        digest = hashlib.sha256(spec["prompt"].encode("utf-8")).hexdigest()[:20]
+        filename = f"{digest}.jpg"
         out_path = images_dir / filename
 
         if not out_path.exists():
             try:
-                img_bytes = _gemini_generate_image_bytes(spec["prompt"])
+                img_bytes = generate_image_bytes(spec["prompt"])
+                jobs.check(config)
                 out_path.write_bytes(img_bytes)
-            except Exception as e:
-                note = (
-                    "Optional diagram — install google-genai and set GOOGLE_API_KEY to auto-generate."
-                    if ("genai" in str(e) or "GOOGLE_API_KEY" in str(e))
-                    else str(e)
-                )
-                prompt_block = (
-                    f"> **[DIAGRAM PLACEHOLDER]** {spec.get('caption', '')}\n>\n"
-                    f"> **Alt:** {spec.get('alt', '')}\n>\n"
-                    f"> **Prompt:** {spec.get('prompt', '')}\n>\n"
-                    f"> **Note:** {note}\n"
-                )
-                md = md.replace(placeholder, prompt_block)
+            except jobs.JobCancelled:
+                raise
+            except Exception:
+                logging.getLogger(__name__).warning("Optional Cloudflare image generation failed")
+                md = md.replace(placeholder, "")
                 continue
 
         img_md = f"![{spec['alt']}](images/{filename})\n*{spec['caption']}*"
         md = md.replace(placeholder, img_md)
 
+    jobs.check(config)
     md_path.write_text(md, encoding="utf-8")
     return {"final": md}
 

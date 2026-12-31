@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections import Counter
 import math
+import logging
+import os
 import re
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -19,7 +21,9 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
+from backend import jobs
 from backend.checkpointer import get_checkpointer
+from backend.llm_apis.code_response import is_code_request, synthesize_code_response
 from backend.sidebar.compare_documents import run_compare_documents
 from backend.sidebar.summarize_documents import run_summarize_documents
 from backend.tools.arxiv import arxiv_search
@@ -70,6 +74,7 @@ def _cfg_runtime(config: Optional[RunnableConfig]) -> Dict[str, Any]:
 
 
 def _validate_and_chunk(state: RagState, config: RunnableConfig) -> dict:
+    jobs.check(config)
     runtime = _cfg_runtime(config)
     data = runtime.get("raw_data") or {}
     runtime["started"] = time.perf_counter()
@@ -153,6 +158,7 @@ def _route_after_prepare(state: RagState) -> str:
 
 
 def _bm25_retrieve_node(state: RagState, config: RunnableConfig) -> dict:
+    jobs.check(config)
     """Sparse lexical retrieval (BM25). Placeholder stage before dense Qdrant + RRF + rerank."""
     runtime = _cfg_runtime(config)
     passages = runtime.get("passages") or []
@@ -191,6 +197,7 @@ def _route_after_retrieve(state: RagState) -> str:
 
 
 def _compare_node(state: RagState, config: RunnableConfig) -> dict:
+    jobs.check(config)
     runtime = _cfg_runtime(config)
     task_answer, results, err, err_status = run_compare_documents(
         runtime.get("documents") or [],
@@ -205,6 +212,7 @@ def _compare_node(state: RagState, config: RunnableConfig) -> dict:
 
 
 def _summarize_node(state: RagState, config: RunnableConfig) -> dict:
+    jobs.check(config)
     runtime = _cfg_runtime(config)
     task_answer, results, err, err_status = run_summarize_documents(
         runtime.get("documents") or [],
@@ -219,6 +227,7 @@ def _summarize_node(state: RagState, config: RunnableConfig) -> dict:
 
 
 def _external_tools_node(state: RagState, config: RunnableConfig) -> dict:
+    jobs.check(config)
     query = state.get("query") or ""
     passages_count = int(state.get("passages_count") or 0)
     results = list(state.get("results") or [])
@@ -296,6 +305,7 @@ def _route_after_task(state: RagState) -> str:
 
 
 def _finalize_node(state: RagState, config: RunnableConfig) -> dict:
+    jobs.check(config)
     runtime = _cfg_runtime(config)
     started = float(runtime.get("started") or time.perf_counter())
     query = state.get("query") or ""
@@ -326,6 +336,17 @@ def _finalize_node(state: RagState, config: RunnableConfig) -> dict:
 
     if state.get("task") == "research":
         answer = build_research_brief(query, results, runtime.get("research_options"))
+
+    if not state.get("task") and is_code_request(query):
+        if os.getenv("OPENAI_API_KEY", "").strip():
+            try:
+                answer = synthesize_code_response(query, results)
+            except Exception:
+                logging.getLogger(__name__).exception("Structured code response synthesis failed")
+                answer = "Code generation is temporarily unavailable. Retrieved evidence follows.\n\n" + answer
+            jobs.check(config)
+        else:
+            answer = "Code generation requires a configured text model. Retrieved evidence follows.\n\n" + answer
 
     input_tokens = math.ceil((len(query) + sum(len(result["text"]) for result in results)) / 4)
     output_tokens = math.ceil(len(answer) / 4)
@@ -395,6 +416,7 @@ def run_rag_graph(data: dict, thread_id: Optional[str] = None) -> Tuple[Dict[str
         }
     }
     final = rag_graph_app.invoke({"thread_id": tid}, config=config)
+    jobs.check(config)
     if final.get("error"):
         return {"error": final["error"], "thread_id": tid}, int(final.get("status_code") or 400)
     return {

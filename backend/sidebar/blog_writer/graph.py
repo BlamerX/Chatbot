@@ -11,6 +11,7 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from langgraph.graph import END, START, StateGraph
 
+from backend import jobs
 from backend.checkpointer import get_checkpointer
 
 from backend.sidebar.blog_writer.nodes import (
@@ -22,7 +23,7 @@ from backend.sidebar.blog_writer.nodes import (
     worker_node,
 )
 from backend.sidebar.blog_writer.reducer import reducer_subgraph
-from backend.sidebar.blog_writer.schemas import State
+from backend.sidebar.blog_writer.schemas import BlogRequest, State
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent.parent
 load_dotenv(ROOT_DIR / ".env")
@@ -51,29 +52,34 @@ def build_initial_state(
     documents: Optional[list] = None,
 ) -> Dict[str, Any]:
     """Build the initial State dict matching CampusX's blog-writing-agent inputs."""
-    opts = blog_options if isinstance(blog_options, dict) else {}
-    source_mode = "document" if opts.get("source_mode") == "document" else "web"
+    request = BlogRequest(topic=topic, as_of=as_of or date.today(), options=blog_options or {})
+    opts = request.options
+    source_mode = opts.source_mode
     doc_name = ""
     doc_text = ""
-    if source_mode == "document" and isinstance(documents, list) and documents:
+    if source_mode == "document":
+        if not isinstance(documents, list) or not documents or not isinstance(documents[0], dict):
+            raise ValueError("Select a readable document for document-only blog generation.")
         first = documents[0]
-        if isinstance(first, dict):
-            doc_name = str(first.get("name") or "Uploaded document")
-            doc_text = str(first.get("text") or "")
+        doc_name = str(first.get("name") or "Uploaded document")
+        doc_text = first.get("text")
+        if not isinstance(doc_text, str) or not doc_text.strip() or len(doc_text) > 1_000_000:
+            raise ValueError("The selected document must contain between 1 and 1,000,000 characters.")
     return {
-        "topic": topic.strip(),
+        "topic": request.topic,
         "mode": "document" if source_mode == "document" else "",
         "needs_research": False,
         "queries": [],
         "evidence": [],
         "plan": None,
-        "as_of": as_of or date.today().isoformat(),
+        "as_of": request.as_of.isoformat(),
         "recency_days": 7,
+        "max_results_per_query": 5,
         "source_mode": source_mode,
         "source_doc_name": doc_name,
         "source_doc_text": doc_text,
-        "preferred_tone": opts.get("tone") if isinstance(opts.get("tone"), str) else "",
-        "preferred_length": opts.get("length") if opts.get("length") in ("short", "medium", "long") else "medium",
+        "preferred_tone": opts.tone,
+        "preferred_length": opts.length,
         "sections": [],
         "merged_md": "",
         "md_with_placeholders": "",
@@ -94,7 +100,7 @@ def run_blog_writer(
     inputs = build_initial_state(
         topic=topic, as_of=as_of, blog_options=blog_options, documents=documents
     )
-    return app.invoke(inputs, config={"configurable": {"thread_id": tid}})
+    return app.invoke(inputs, config={"configurable": {"thread_id": tid}, "max_concurrency": 2})
 
 
 def stream_blog_writer(
@@ -109,7 +115,8 @@ def stream_blog_writer(
     inputs = build_initial_state(
         topic=topic, as_of=as_of, blog_options=blog_options, documents=documents
     )
-    for event in app.stream(inputs, config={"configurable": {"thread_id": tid}}, stream_mode="updates"):
+    for event in app.stream(inputs, config={"configurable": {"thread_id": tid}, "max_concurrency": 2}, stream_mode="updates"):
+        jobs.check({"configurable": {"thread_id": tid}})
         if isinstance(event, dict):
             for node_name, update in event.items():
                 yield node_name, update if isinstance(update, dict) else {}

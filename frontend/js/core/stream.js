@@ -9,8 +9,9 @@ function renderCitedContent(container, text, results, state, isStreaming = false
   let activePreviewObj = null;
   container.replaceChildren();
   const hasResults = Array.isArray(results) && results.length > 0;
-  const pattern = isStreaming ? /\[(\d+)\]/g : /\[(\d+):[^\]]+\]/g;
-  const pieces = text.split(pattern);
+  function appendProse(prose) {
+  const pattern = /\[(\d+)(?::[^\]]+)?\]/g;
+  const pieces = prose.split(pattern);
   pieces.forEach((piece, i) => {
     if (i % 2 === 0) {
       container.append(
@@ -24,10 +25,7 @@ function renderCitedContent(container, text, results, state, isStreaming = false
       ? results.find((r) => String(r.id) === piece)
       : null;
     if (!entry) {
-      const badge = document.createElement("span");
-      badge.className = "inline-citation";
-      badge.textContent = piece;
-      container.append(badge);
+      container.append(document.createTextNode("[" + piece + "]"));
       return;
     }
     const button = document.createElement("button");
@@ -79,6 +77,12 @@ function renderCitedContent(container, text, results, state, isStreaming = false
           openDocViewer(matchIdx, entry.text.slice(0, 80).trim());
         previewActions.append(openBtn);
       }
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "open-doc-link";
+      edit.textContent = "Edit excerpt";
+      edit.onclick = () => openOutputEditor(entry.text, entry.source, [entry]);
+      previewActions.append(edit);
       if (previewActions.childNodes.length) preview.append(previewActions);
     };
     const isOpen = openId !== null && String(openId) === String(entry.id);
@@ -110,6 +114,19 @@ function renderCitedContent(container, text, results, state, isStreaming = false
     };
     container.append(button, preview);
   });
+  }
+  // A fenced code block is handled as literal text, so brackets inside code
+  // cannot be mistaken for citations. Incomplete fences are rendered while typing.
+  const fence = /(?:^|\n)(`{3,})([^\n`]*)\n([\s\S]*?)(?:\n\1(?=\n|$)|$)/g;
+  let offset = 0;
+  for (const match of text.matchAll(fence)) {
+    appendProse(text.slice(offset, match.index));
+    const language = match[2].trim() || "code";
+    const code = match[3];
+    container.append(createCodeBlock(code, language));
+    offset = match.index + match[0].length;
+  }
+  appendProse(text.slice(offset));
   if (isStreaming && nearBottom) {
     scrollBox.scrollTop = scrollBox.scrollHeight;
   }
@@ -156,23 +173,7 @@ async function consumeStream(response, chat, streamState = null) {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   function renderPartial() {
-    const raw = answer.slice(0, displayed);
-    const parts = raw.split("[");
-    state.partialAnswer = parts
-      .map((part, index) => {
-        if (index === 0) return part;
-        const close = part.indexOf("]");
-        const colon = part.indexOf(":");
-        const prefix = colon < 0 ? part : part.slice(0, colon);
-        const numeric =
-          prefix.length > 0 &&
-          Array.from(prefix).every((c) => c >= "0" && c <= "9");
-        if (close < 0) return numeric ? "" : "[" + part;
-        return numeric && colon > 0 && colon < close
-          ? "[" + prefix + "]" + part.slice(close + 1)
-          : "[" + part;
-      })
-      .join("");
+    state.partialAnswer = answer.slice(0, displayed);
     const targetId = state.targetId || "working-answer";
     const target = el(targetId);
     if (conversations[active] === chat && target) {
@@ -186,6 +187,7 @@ async function consumeStream(response, chat, streamState = null) {
     }
   }
   async function event(line) {
+    if (chat.stopping) throw Error("Generation stopped.");
     if (!line.trim()) return;
     const data = JSON.parse(line);
     if (data.type === "progress") {
@@ -229,6 +231,7 @@ async function consumeStream(response, chat, streamState = null) {
         renderPartial();
       } else {
         while (displayed < answer.length) {
+          if (chat.stopping) throw Error("Generation stopped.");
           displayed = Math.min(answer.length, displayed + 3);
           renderPartial();
           await pause(24);
@@ -241,6 +244,10 @@ async function consumeStream(response, chat, streamState = null) {
   }
   while (true) {
     const chunk = await reader.read();
+    if (chat.stopping) {
+      await reader.cancel();
+      throw Error("Generation stopped.");
+    }
     if (chunk.done) break;
     buffer += decoder.decode(chunk.value, { stream: true });
     let position;

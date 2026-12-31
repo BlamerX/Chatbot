@@ -40,7 +40,7 @@ BLOG_WRITER_MODEL = (os.getenv("BLOG_WRITER_MODEL") or TEXT_GEN_MODEL).strip()
 ROUTER_MODEL = (os.getenv("ROUTER_MODEL") or TEXT_GEN_MODEL).strip()
 RESEARCH_MODEL = (os.getenv("RESEARCH_MODEL") or TEXT_GEN_MODEL).strip()
 
-IMAGE_GEN_MODEL = (os.getenv("IMAGE_GEN_MODEL") or "gemini-2.5-flash-image").strip()
+IMAGE_GEN_MODEL = (os.getenv("IMAGE_GEN_MODEL") or "@cf/black-forest-labs/flux-1-schnell").strip()
 
 EMBEDDING_MODEL = (os.getenv("EMBEDDING_MODEL") or "sentence-transformers/all-MiniLM-L6-v2").strip()
 EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "384"))
@@ -94,10 +94,10 @@ MODEL_REGISTRY: dict[str, ModelConfig] = {
     "image_gen": ModelConfig(
         key="image_gen",
         task_type="image_generation",
-        provider="google_genai",
+        provider="cloudflare_workers_ai",
         name=IMAGE_GEN_MODEL,
         env_var="IMAGE_GEN_MODEL",
-        notes="Optional diagram/image generation (requires GOOGLE_API_KEY + google-genai).",
+        notes="Remote FLUX image generation with a bounded daily allowance.",
     ),
     "embeddings": ModelConfig(
         key="embeddings",

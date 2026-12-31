@@ -120,7 +120,7 @@ function renderTurns(preserveScroll = false) {
       const tone = document.createElement("select");
       tone.className = "mode-control";
       tone.setAttribute("aria-label", "Blog tone");
-      ["Clear & technical", "Executive brief", "Storytelling"].forEach(
+      ["Clear & technical", "Executive brief", "Storytelling", "Conversational", "Professional"].forEach(
         (label) => {
           const o = document.createElement("option");
           o.value = label;
@@ -172,9 +172,10 @@ function renderTurns(preserveScroll = false) {
     const suggestions = document.createElement("div");
     suggestions.className = "starter-list";
     [
-      "Explain a concept from my documents",
-      "Compare the selected sources",
-      "Summarize the key findings",
+      "How does hybrid search improve RAG?",
+      "Compare the main findings across my documents",
+      "Summarize my documents into key takeaways",
+      "Provide a sample code to add two numbers in Python",
     ].forEach((text) => {
       const button = document.createElement("button");
       button.type = "button";
@@ -350,9 +351,7 @@ function renderTurns(preserveScroll = false) {
       );
       assistant.append(content);
     } else if (results) {
-      if (results.length) {
-        renderCitedContent(content, answer, results, record, false);
-      }
+      renderCitedContent(content, answer, results, record, false);
       const actions = document.createElement("div");
       actions.className = "response-actions";
       if (record.versions && record.versions.length > 1) {
@@ -411,6 +410,7 @@ function renderTurns(preserveScroll = false) {
         actions.append(button);
         return button;
       }
+      action("Edit output", "compose", () => openOutputEditor(answer, query, results));
       action("Copy", "copy", async () => {
         try {
           await navigator.clipboard.writeText(answer);
@@ -552,6 +552,7 @@ function updateCount() {
     );
   });
   const chat = conversations[active];
+  syncStopControl();
   if (chat.task)
     addChip(
       chat.task === "compare"
@@ -575,15 +576,7 @@ function updateCount() {
       updateCount();
     }),
   );
-  el("ask").disabled =
-    (chat.task !== "blog" &&
-      !count &&
-      !el("websearch").checked &&
-      !el("deepresearch").checked &&
-      !el("wikisearch").checked &&
-      !el("arxivsearch").checked &&
-      !conversations[active].context.length) ||
-    !!conversations[active].submitting;
+  el("ask").disabled = Boolean(chat.submitting);
   renderQueue();
 }
 setIcon(el("newchat").querySelector(".nav-symbol"), "compose");
@@ -811,12 +804,61 @@ function buildSearchPayload(chat, query) {
   };
 }
 
+function syncStopControl() {
+  const button = el("stop-generation");
+  const chat = conversations[active];
+  button.hidden = !chat.pending || isBlogStudioChat(chat);
+  el("ask").hidden = !button.hidden;
+  button.disabled = Boolean(chat.stopping);
+  button.title = chat.stopping ? "Stopping…" : "Stop generation";
+  button.setAttribute("aria-label", button.title);
+  button.onclick = () => requestStop(chat);
+}
+
+async function requestStop(chat) {
+  if (!chat.jobId || chat.stopping) return;
+  chat.stopping = true;
+  syncStopControl();
+  try {
+    const response = await fetch("/api/jobs/" + encodeURIComponent(chat.jobId) + "/cancel", { method: "POST" });
+    // The backend can finish before the client finishes displaying output.
+    if (!response.ok && response.status !== 404) throw Error("Unable to stop generation.");
+    if (conversations[active] === chat) el("status").textContent = "Stopping generation…";
+  } catch (error) {
+    chat.stopping = false;
+    syncStopControl();
+    if (conversations[active] === chat) el("status").textContent = error.message;
+  }
+}
+
+function stopControl(chat) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "voice-button";
+  button.textContent = chat.stopping ? "Stopping…" : "Stop";
+  button.disabled = Boolean(chat.stopping);
+  button.onclick = async () => {
+    button.disabled = true;
+    button.textContent = "Stopping…";
+    await requestStop(chat);
+    if (!chat.stopping) {
+      button.disabled = false;
+      button.textContent = "Stop";
+    }
+  };
+  return button;
+}
+
 async function runQueuedOrNew(chat, job) {
   const { query, payload, sourceCount, web, voiceNext } = job;
   cancelVoiceQueue();
   stopSpeech();
   setVoiceReplies(Boolean(voiceNext));
   chat.pending = true;
+  chat.jobId = crypto.randomUUID();
+  chat.stopping = false;
+  payload.job_id = chat.jobId;
+  syncStopControl();
   chat.pendingQuery = query;
   chat.pendingTask = payload.task || null;
   chat.partialAnswer = "";
@@ -910,11 +952,12 @@ async function runQueuedOrNew(chat, job) {
             : "";
     }
   } catch (e) {
-    const errMsg = e?.message || "Request failed.";
+    const stopped = chat.stopping;
+    const errMsg = stopped ? "Generation stopped." : e?.message || "Request failed.";
     chat.turns.push({
       query,
       data: {
-        answer: "Error: " + errMsg,
+        answer: stopped && chat.partialAnswer ? chat.partialAnswer + "\n\nGeneration stopped." : "Error: " + errMsg,
         results: [],
         usage: { input_tokens: 0, output_tokens: 0, estimated: true },
         task: payload.task || null,
@@ -940,6 +983,8 @@ async function runQueuedOrNew(chat, job) {
   } finally {
     clearInterval(progress);
     chat.pending = false;
+    chat.jobId = null;
+    chat.stopping = false;
     chat.pendingQuery = null;
     chat.partialAnswer = "";
     chat.partialResults = [];
@@ -971,6 +1016,10 @@ async function regenerateTurn(chat, record) {
     openCitationId: null,
   };
   chat.pending = true;
+  chat.jobId = crypto.randomUUID();
+  chat.stopping = false;
+  payload.job_id = chat.jobId;
+  syncStopControl();
   if (conversations[active] === chat) {
     renderTurns(true);
     el("status").textContent = "Generating a new response…";
@@ -1018,6 +1067,8 @@ async function regenerateTurn(chat, record) {
     record.regenerating = false;
     record.regenState = null;
     chat.pending = false;
+    chat.jobId = null;
+    chat.stopping = false;
     if (conversations[active] === chat) {
       renderTurns(true);
       updateCount();
@@ -1051,6 +1102,18 @@ el("ask").onclick = async () => {
     updateCount();
     return;
   }
+  if (chat.task !== "blog" && !documents.some(d => d.selected) &&
+      !chat.context.length && !el("websearch").checked &&
+      !el("deepresearch").checked && !el("wikisearch").checked &&
+      !el("arxivsearch").checked) {
+    if (chat.task === "compare" || chat.task === "summarize") {
+      el("status").textContent = "Select documents for this workflow.";
+      updateCount();
+      return;
+    }
+    el("websearch").checked = true;
+    updateCount();
+  }
   toggleTools(false);
   const job = {
     query,
@@ -1076,7 +1139,7 @@ el("ask").onclick = async () => {
 el("query").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
-    if (!el("ask").disabled) el("ask").click();
+    if (!el("ask").hidden && !el("ask").disabled) el("ask").click();
   }
 });
 
