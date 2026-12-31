@@ -718,6 +718,7 @@ function renderBlogStudio(chat, log) {
     const wc = (answer.trim().match(/\S+/g) || []).length;
     [
       meta.mode ? "Mode: " + meta.mode : null,
+      latestData?.model_used?.model ? "Model: " + latestData.model_used.model : null,
       meta.blog_kind ? meta.blog_kind : null,
       wc.toLocaleString() + " words",
       latestData?.results?.length ? latestData.results.length + " sources" : null,

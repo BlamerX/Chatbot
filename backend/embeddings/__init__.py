@@ -1,1 +1,5 @@
-"""Embedding providers for QueryLab (planned: sentence-transformers/all-MiniLM-L6-v2, 384-dim)."""
+"""Hosted embedding API helpers for QueryLab (Render-Free safe, zero PyTorch)."""
+
+from backend.embeddings.client import embed_texts, get_embedding_config
+
+__all__ = ["embed_texts", "get_embedding_config"]

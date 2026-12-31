@@ -2,11 +2,10 @@
 
 from collections import Counter
 import logging
-import os
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from backend.llm_apis import get_chat_llm
+from backend.llm_apis import get_available_providers, get_chat_llm
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +27,7 @@ def run_summarize_documents(documents, passages, sources, tokens, stopwords):
     if not documents:
         return None, None, {"error": "Select a document to summarize."}, 400
 
+    has_llm = bool(get_available_providers("text_gen"))
     results = []
     seen_names = set()
     for item in documents:
@@ -55,15 +55,15 @@ def run_summarize_documents(documents, passages, sources, tokens, stopwords):
                     "text": passages[index],
                     "source": sources[index],
                     "score": round(sentence_score(index), 3),
-                    "provider": "LLM Summary" if os.getenv("OPENAI_API_KEY", "").strip() else "Extractive",
+                    "provider": "LLM Summary" if has_llm else "Extractive",
                 }
             )
 
     if not results:
         return "No readable passages found in the selected documents.", [], None, 200
 
-    # Try grounded LLM summary via centralized backend.llm_apis
-    if os.getenv("OPENAI_API_KEY", "").strip():
+    # Try grounded LLM summary via centralized multi-provider backend.llm_apis
+    if has_llm:
         evidence_block = "\n\n".join(
             f"[{r['id']}: {r['source']}]\n{r['text']}" for r in results[:16]
         )

@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import Send
 
 from backend import jobs
+from backend.hybrid_search import fuse_and_rerank, run_hybrid_query
 from backend.llm_apis import get_chat_llm
 
 from backend.sidebar.blog_writer.prompts import (
@@ -34,41 +35,37 @@ from backend.tools.web_search import web_search
 
 
 def _extract_doc_evidence(topic: str, doc_name: str, doc_text: str, max_chunks: int = 12) -> List[EvidenceItem]:
-    """Select the highest-overlap passages from a user-selected document (no web calls)."""
-    raw_chunks = [c.strip() for c in re.split(r"\n\n+|(?<=[.!?])\s+", doc_text.strip()) if c.strip()]
-    merged: List[str] = []
-    buf = ""
-    for part in raw_chunks:
-        for offset in range(0, len(part), 900):
-            chunk = part[offset:offset + 900]
-            if len(buf) + len(chunk) + 1 <= 900:
-                buf = (buf + " " + chunk).strip()
-            else:
-                if buf:
-                    merged.append(buf)
-                buf = chunk
-    if buf:
-        merged.append(buf)
-
-    q_terms = set(re.findall(r"\b\w{3,}\b", topic.lower()))
-    scored = []
-    for idx, chunk in enumerate(merged):
-        c_terms = set(re.findall(r"\b\w{3,}\b", chunk.lower()))
-        overlap = len(q_terms & c_terms)
-        scored.append((overlap, -idx, idx, chunk))
-    scored.sort(reverse=True)
-
-    chosen = scored[:max_chunks] if any(s[0] > 0 for s in scored) else scored[: min(max_chunks, len(scored))]
-    chosen.sort(key=lambda s: s[2])
+    """Select the highest-relevance passages via global Hybrid Search (no web calls)."""
+    if not (doc_text or "").strip():
+        return []
+    hybrid = run_hybrid_query(
+        topic,
+        [{"name": doc_name, "text": doc_text}],
+        top_k_sources=max_chunks,
+        top_k_llm=max_chunks,
+    )
+    hits = hybrid.get("sources") or []
+    if hits:
+        return [
+            EvidenceItem(
+                title=f"{doc_name} (excerpt {idx + 1})",
+                url=f"#source-doc-{idx + 1}",
+                published_at=None,
+                snippet=(item.get("text") or "")[:1000],
+                source=f"Document: {doc_name}",
+            )
+            for idx, item in enumerate(hits)
+            if (item.get("text") or "").strip()
+        ]
+    # Fallback slice if query had zero matching terms and dense search was unavailable.
     return [
         EvidenceItem(
-            title=f"{doc_name} (excerpt {idx + 1})",
-            url=f"#source-doc-{idx + 1}",
+            title=f"{doc_name} (excerpt 1)",
+            url="#source-doc-1",
             published_at=None,
-            snippet=chunk[:1000],
+            snippet=doc_text.strip()[:1000],
             source=f"Document: {doc_name}",
         )
-        for _, _, idx, chunk in chosen
     ]
 
 
@@ -158,7 +155,25 @@ def research_node(state: State, config: RunnableConfig) -> dict:
 
     jobs.check(config)
     raw_by_url = {item['url']: item for item in raw if item.get('url')}
-    raw = list(raw_by_url.values())[:20]
+    dedup_raw = list(raw_by_url.values())[:20]
+    # Rank web evidence through the global RRF + Cohere/Jina rerank pipeline to reduce noise.
+    if len(dedup_raw) > 1:
+        web_ranked_in = [
+            {
+                "id": idx + 1,
+                "source": item.get("title") or item["url"],
+                "url": item["url"],
+                "text": item.get("snippet") or item.get("title") or "",
+                "published_at": item.get("published_at"),
+                "provider": item.get("source") or "web",
+            }
+            for idx, item in enumerate(dedup_raw)
+        ]
+        reranked = fuse_and_rerank(state["topic"], [web_ranked_in], top_k=12)
+        ranked_urls = [r.get("url") for r in reranked["items"] if r.get("url") in raw_by_url]
+        raw = [raw_by_url[u] for u in ranked_urls] if ranked_urls else dedup_raw[:12]
+    else:
+        raw = dedup_raw
     raw_by_url = {item['url']: item for item in raw}
     extractor = get_chat_llm("research").with_structured_output(EvidencePack)
     pack = extractor.invoke(

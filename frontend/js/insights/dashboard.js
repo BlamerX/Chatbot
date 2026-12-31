@@ -79,15 +79,35 @@ function showResult(d) {
   el("latency").textContent = d ? formatDuration(d.latency_ms) : "—";
   el("count").textContent = d ? d.results.length : "—";
   el("score").textContent = d ? (d.results[0]?.score.toFixed(2) ?? "—") : "—";
+  const hasRerank = Boolean(d?.reranker_used && !["none", "rrf_passthrough"].includes(d.reranker_used));
+  const hasDense = Array.isArray(d?.hybrid_stages) && d.hybrid_stages.some((s) => s.startsWith("sqlite_dense:") && !s.includes("skipped") && !s.includes("fallback"));
   el("scorelabel").textContent = d?.task
     ? "Extractive ranking score"
+    : hasRerank
+    ? "Rerank score"
+    : hasDense
+    ? "Hybrid RRF score"
     : "Best BM25 score";
   el("methodlabel").textContent = d?.task
     ? "Extractive · measured"
+    : hasRerank
+    ? `Hybrid · ${d.reranker_used}`
+    : hasDense
+    ? "Hybrid RRF (BM25 + dense)"
     : "BM25 · measured";
   if (d) {
     el("dashboard").classList.remove("dash-updated");
     requestAnimationFrame(() => el("dashboard").classList.add("dash-updated"));
+    if (d.model_used?.model) {
+      const box = el("modelstatus");
+      const firstTile = box?.querySelector(".model-tile");
+      const nameEl = firstTile?.querySelector(".model-tile-name");
+      if (nameEl) {
+        nameEl.textContent = d.model_used.model;
+        firstTile.title = `Text gen: ${d.model_used.model} (last used by ${d.model_used.role || "text_gen"} via ${d.model_used.provider || "llm"})`;
+      }
+    }
+    if (typeof refreshModelStatus === "function") refreshModelStatus();
   }
 }
 async function refreshModelStatus() {
@@ -112,10 +132,24 @@ async function refreshModelStatus() {
       const m = models[key];
       if (!m) return;
       const tile = document.createElement("div");
-      const activeCls = m.configured ? "is-active" : "is-pending";
-      tile.className = "model-tile " + activeCls;
-      const statusText = m.status_label || (m.configured ? "Active" : "Planned");
-      tile.title = `${label}: ${m.name || "—"} (${statusText})${m.notes ? "\n" + m.notes : ""}`;
+      const health = m.health || (m.configured ? "configured" : "unconfigured");
+      const healthCls =
+        health === "ok"
+          ? "is-healthy"
+          : health === "degraded"
+          ? "is-degraded"
+          : health === "error"
+          ? "is-error"
+          : health === "configured"
+          ? "is-configured"
+          : "is-pending";
+      tile.className = "model-tile " + healthCls;
+      const statusText = m.status_label || (m.configured ? "Configured" : "Planned");
+      const healthText = m.health_detail ? `\nHealth [${health}]: ${m.health_detail}` : "";
+      const chainText = Array.isArray(m.fallback_chain) && m.fallback_chain.length
+        ? "\nFallback: " + m.fallback_chain.map((c) => `${c.provider}/${c.model}${c.cooldown_sec ? ` (cooldown ${c.cooldown_sec}s)` : ""}`).join(" → ")
+        : "";
+      tile.title = `${label}: ${m.name || "—"} (${statusText})${healthText}${m.notes ? "\n" + m.notes : ""}${chainText}`;
 
       const top = document.createElement("div");
       top.className = "model-tile-top";
@@ -124,7 +158,7 @@ async function refreshModelStatus() {
       lEl.textContent = label;
       const dot = document.createElement("span");
       dot.className = "model-tile-dot";
-      dot.setAttribute("aria-label", statusText);
+      dot.setAttribute("aria-label", `${health}: ${statusText}`);
       top.append(lEl, dot);
 
       const nEl = document.createElement("div");
