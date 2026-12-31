@@ -15,6 +15,7 @@ function deriveBlogNodeStatuses(events, meta, isPending, isError) {
   const statusFor = (key) => {
     if (key === "start") return (seen.size || isPending) ? "done" : "pending";
     if (key === "end") return (!isPending && !isError && seen.has("reducer")) ? "done" : (isError ? "error" : "pending");
+    if (key === "generate_and_place_images" && !isPending && meta?.images_planned === 0) return "skipped";
     if (key === "research" && researchSkipped && !seen.has("research")) return "skipped";
     if (seen.has(key)) {
       if (isPending && lastNonBeat === key) return "active";
@@ -25,7 +26,11 @@ function deriveBlogNodeStatuses(events, meta, isPending, isError) {
       if (key === "research" && lastNonBeat === "router" && !researchSkipped) return "active";
       if (key === "orchestrator" && (lastNonBeat === "research" || (lastNonBeat === "router" && researchSkipped))) return "active";
       if (key === "worker" && lastNonBeat === "orchestrator") return "active";
-      if (key === "reducer" && lastNonBeat === "worker") return "active";
+      if (key === "assemble_and_persist_deck" && lastNonBeat === "worker") return "active";
+      if (key === "merge_content" && lastNonBeat === "worker") return "active";
+      if (key === "decide_images" && lastNonBeat === "merge_content") return "active";
+      if (key === "generate_and_place_images" && lastNonBeat === "decide_images") return "active";
+      if (key === "reducer" && lastNonBeat === "generate_and_place_images") return "active";
     }
     if (isError && lastNonBeat === key) return "error";
     return "pending";
@@ -75,7 +80,10 @@ function fillBlogWorkflowContainer(container, chat, latestData, answer, meta, la
     { key: "research", title: "research", sub: "web + pack" },
     { key: "orchestrator", title: "orchestrator", sub: meta?.tasks_count ? meta.tasks_count + " tasks" : "plan outline" },
     { key: "worker", title: "worker × N", sub: "parallel write" },
-    { key: "reducer", title: "reducer", sub: "merge · images" },
+    { key: "merge_content", title: "merge content", sub: "combine sections" },
+    { key: "decide_images", title: "visual planner", sub: "select diagrams or images" },
+    { key: "generate_and_place_images", title: "visual generation", sub: "render and place visuals" },
+    { key: "reducer", title: "reducer", sub: "finalize article" },
     { key: "end", title: "END", sub: "saved .md" },
   ];
   const badgeText = {

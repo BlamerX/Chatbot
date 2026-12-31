@@ -1,10 +1,40 @@
+# Credentials and machine-specific configuration
 .env
+.env.*
+!.env.example
+!.env.*.example
 .python-version
-.vscode
-__pycache__
+.vscode/
+.idea/
+
+# Python environments, caches, and build output
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Anonymous-session data, caches, and downloaded models
 generated_blogs/
+generated_decks/
 models/
 *.onnx
 *.gguf
 *.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.log
 Session Reports/
+
+# Local OS and editor files
+.DS_Store
+Thumbs.db

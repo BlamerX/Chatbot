@@ -9,15 +9,48 @@ function renderCitedContent(container, text, results, state, isStreaming = false
   let activePreviewObj = null;
   container.replaceChildren();
   const hasResults = Array.isArray(results) && results.length > 0;
+  function appendTextWithMedia(chunk) {
+    // Render AI-generated session images, safe HTTPS web images, and clickable HTTPS links.
+    const mediaRe = /!\[([^\]]*)\]\((images\/[a-f0-9]{20}\.(?:jpg|svg)|https:\/\/[^\s)]+)\)|\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g;
+    let last = 0;
+    let m;
+    while ((m = mediaRe.exec(chunk)) !== null) {
+      if (m.index > last) {
+        container.append(document.createTextNode(chunk.slice(last, m.index)));
+      }
+      if (m[2]) {
+        const img = document.createElement("img");
+        img.className = "blog-generated-image";
+        img.alt = m[1] || "Image";
+        img.loading = "lazy";
+        if (m[2].startsWith("images/")) {
+          img.src = "/api/blog-images/" + m[2].slice(7);
+        } else {
+          img.src = m[2];
+          img.referrerPolicy = "no-referrer";
+        }
+        container.append(img);
+      } else if (m[4]) {
+        const a = document.createElement("a");
+        a.href = m[4];
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = m[3];
+        container.append(a);
+      }
+      last = mediaRe.lastIndex;
+    }
+    if (last < chunk.length) {
+      container.append(document.createTextNode(chunk.slice(last)));
+    }
+  }
   function appendProse(prose) {
   const pattern = /\[(\d+)(?::[^\]]+)?\]/g;
   const pieces = prose.split(pattern);
   pieces.forEach((piece, i) => {
     if (i % 2 === 0) {
-      container.append(
-        document.createTextNode(
-          !isStreaming && i > 0 ? piece.replace(/^\n{2,}/, "\n") : piece,
-        ),
+      appendTextWithMedia(
+        !isStreaming && i > 0 ? piece.replace(/^\n{2,}/, "\n") : piece,
       );
       return;
     }
@@ -211,6 +244,14 @@ async function consumeStream(response, chat, streamState = null) {
         if (wfLive && chat.blogTab === "workflow") {
           fillBlogWorkflowContainer(wfLive, chat, null, "", {}, null, false);
         }
+        const slideWfLive = el("slide-workflow-live");
+        if (slideWfLive && chat.slideTab === "workflow") {
+          fillSlideWorkflowContainer(slideWfLive, chat, null, {}, null, false);
+        }
+        const quizWfLive = el("quiz-workflow-live");
+        if (quizWfLive && chat.quizTab === "workflow") {
+          fillQuizWorkflowContainer(quizWfLive, chat, null, {}, null, false);
+        }
       }
     } else if (data.type === "error") {
       throw Error(data.error || "Request failed.");
@@ -222,7 +263,11 @@ async function consumeStream(response, chat, streamState = null) {
       if (label && conversations[active] === chat)
         label.textContent = metadata.task === "blog"
           ? "Streaming finished blog post…"
-          : "Preparing answer from retrieved evidence…";
+          : metadata.task === "slides"
+            ? "Streaming finished slide deck…"
+            : metadata.task === "quiz"
+              ? "Streaming finished quiz deck…"
+              : "Preparing answer from retrieved evidence…";
     } else if (data.type === "text") {
       answer += data.text;
       enqueueSentences();

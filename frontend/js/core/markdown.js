@@ -2,8 +2,10 @@
 
 function renderInlineMarkdown(line) {
   let out = escapeHtml(line);
-  // Render only session-owned generated JPEG assets, never arbitrary remote image URLs.
-  out = out.replace(/!\[([^\]]*)\]\(images\/([a-f0-9]{20}\.jpg)\)/g, '<img class="blog-generated-image" alt="$1" src="/api/blog-images/$2" loading="lazy">');
+  // Render session-owned generated JPEG/SVG assets cleanly.
+  out = out.replace(/!\[([^\]]*)\]\(images\/([a-f0-9]{20}\.(?:jpg|svg))\)/g, '<img class="blog-generated-image" alt="$1" src="/api/blog-images/$2" loading="lazy">');
+  // Render vetted HTTPS web images retrieved via Tavily with no-referrer isolation.
+  out = out.replace(/!\[([^\]]*)\]\((https:\/\/[^\s)]+)\)/g, '<img class="blog-generated-image" alt="$1" src="$2" loading="lazy" referrerpolicy="no-referrer">');
   // Inline code first
   out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
   // Links [label](url) — allow only http/https
@@ -35,6 +37,7 @@ function bindCodeBlockActions(container) {
     };
     edit.onclick = () => openOutputEditor(code, language + " code");
   });
+  bindMermaidBlocks(container);
 }
 
 function createCodeBlock(code, language) {

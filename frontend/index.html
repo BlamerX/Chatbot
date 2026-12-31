@@ -5,7 +5,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>QueryLab — Hybrid RAG</title>
-    <link rel="stylesheet" href="/static/styles.css?v=30">
+    <link rel="stylesheet" href="/static/styles.css?v=41">
 </head>
 
 <body>
@@ -100,11 +100,11 @@
                     <h2>QueryLab</h2>
                 </div>
                 <nav class="sidebar-nav" aria-label="QueryLab tools"><button type="button" id="newchat"
-                        class="nav-item"><span class="nav-symbol">＋</span>New chat</button><button
-                        type="button" class="nav-item" data-tool="compare"><span class="nav-symbol">⇄</span>Compare
-                        documents</button><button type="button" class="nav-item" data-tool="summarize"><span
-                            class="nav-symbol">≡</span>Summarize documents</button><button type="button"
-                        class="nav-item" data-tool="blog"><span class="nav-symbol">✎</span>Blog writer</button></nav>
+                        class="nav-item"><span class="nav-symbol">＋</span>New chat</button><button type="button"
+                        class="nav-item" data-tool="blog"><span class="nav-symbol">✎</span>Blog writer</button><button
+                        type="button" class="nav-item" data-tool="slides"><span class="nav-symbol">▤</span>Slide
+                        deck</button><button type="button" class="nav-item" data-tool="quiz"><span
+                            class="nav-symbol">?</span>Quiz studio</button></nav>
                 <div class="recent-heading">Recent conversations</div>
                 <div id="history" class="history"></div><small>History lasts until this page is refreshed.</small>
             </aside>
@@ -163,17 +163,20 @@
             </section>
         </div>
     </div>
-    <script src="/static/js/core/helpers.js?v=23" defer></script>
-    <script src="/static/js/core/markdown.js?v=27" defer></script>
-    <script src="/static/js/core/state.js?v=23" defer></script>
-    <script src="/static/js/core/stream.js?v=27" defer></script>
+    <script src="/static/js/core/helpers.js?v=25" defer></script>
+    <script src="/static/js/core/mermaid.js?v=3" defer></script>
+    <script src="/static/js/core/markdown.js?v=30" defer></script>
+    <script src="/static/js/core/state.js?v=24" defer></script>
+    <script src="/static/js/core/stream.js?v=30" defer></script>
     <script src="/static/js/voice/speech.js?v=23" defer></script>
     <script src="/static/js/documents/viewer.js?v=22" defer></script>
     <script src="/static/js/documents/samples.js?v=22" defer></script>
-    <script src="/static/js/insights/dashboard.js?v=25" defer></script>
-    <script src="/static/js/blog_writer/workflow.js?v=22" defer></script>
+    <script src="/static/js/insights/dashboard.js?v=27" defer></script>
+    <script src="/static/js/blog_writer/workflow.js?v=24" defer></script>
     <script src="/static/js/blog_writer/studio.js?v=30" defer></script>
-    <script src="/static/js/chat/chat.js?v=32" defer></script>
+    <script src="/static/js/slide_deck/studio.js?v=9" defer></script>
+    <script src="/static/js/quiz_studio/studio.js?v=5" defer></script>
+    <script src="/static/js/chat/chat.js?v=35" defer></script>
 </body>
 
 </html>

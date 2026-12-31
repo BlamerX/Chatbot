@@ -117,6 +117,14 @@ async function refreshModelStatus() {
     const r = await fetch("/api/models");
     if (!r.ok) return;
     const models = (await r.json()).models || {};
+    const result = conversations[active]?.turns?.at(-1)?.data;
+    const used = new Set();
+    if (result?.model_used?.model) used.add("text_gen");
+    if (result?.results?.some(item => /^https?:\/\//i.test(item.url || ""))) used.add("web_search");
+    if (result?.task === "blog" && /!\[[^\]]*\]\(images\/[a-f0-9]{20}\.jpg\)/i.test(result.answer || "")) used.add("image_gen");
+    if (result?.task === "slides" && result.slide_meta?.slides?.some(slide => slide.visual?.kind === "flux_image" && /\.jpg$/i.test(slide.visual.asset_filename || ""))) used.add("image_gen");
+    if (result?.hybrid_stages?.some(stage => stage.startsWith("sqlite_dense:") && !/skipped|fallback/.test(stage))) { used.add("embeddings"); used.add("vector_store"); }
+    if (result?.reranker_used && !["none", "rrf_passthrough"].includes(result.reranker_used)) used.add("reranking");
     const order = [
       ["text_gen", "Text gen"],
       ["image_gen", "Image gen"],
@@ -144,12 +152,13 @@ async function refreshModelStatus() {
           ? "is-configured"
           : "is-pending";
       tile.className = "model-tile " + healthCls;
+      if (used.has(key)) tile.classList.add("is-used");
       const statusText = m.status_label || (m.configured ? "Configured" : "Planned");
       const healthText = m.health_detail ? `\nHealth [${health}]: ${m.health_detail}` : "";
       const chainText = Array.isArray(m.fallback_chain) && m.fallback_chain.length
         ? "\nFallback: " + m.fallback_chain.map((c) => `${c.provider}/${c.model}${c.cooldown_sec ? ` (cooldown ${c.cooldown_sec}s)` : ""}`).join(" → ")
         : "";
-      tile.title = `${label}: ${m.name || "—"} (${statusText})${healthText}${m.notes ? "\n" + m.notes : ""}${chainText}`;
+      tile.title = `${label}: ${m.name || "—"} (${statusText})${used.has(key) ? " · Used in this conversation" : ""}${healthText}${m.notes ? "\n" + m.notes : ""}${chainText}`;
 
       const top = document.createElement("div");
       top.className = "model-tile-top";
@@ -160,7 +169,6 @@ async function refreshModelStatus() {
       dot.className = "model-tile-dot";
       dot.setAttribute("aria-label", `${health}: ${statusText}`);
       top.append(lEl, dot);
-
       const nEl = document.createElement("div");
       nEl.className = "model-tile-name";
       nEl.textContent = m.name || "—";

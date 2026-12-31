@@ -264,6 +264,83 @@ def load_sample_document(name, folder=SAMPLE_DOCS_DIR, max_chars=MAX_SAMPLE_CHAR
     return dict(payload)
 
 
+def iter_file_pages(file_path: Path, *, max_block_chars: int = 8000):
+    """Lazily yield `{"name", "text", "page", "format"}` dicts from disk without loading the whole file string.
+
+    - PDF  : yields one page at a time via pypdf.
+    - DOCX : streams `word/document.xml` paragraphs in bounded blocks via ElementTree.iterparse.
+    - TXT/MD: streams UTF-8 lines in bounded blocks without calling `read_text()`.
+    """
+    target = Path(file_path)
+    if not target.is_file():
+        raise FileNotFoundError(f"File not found: {target.name}")
+    suffix = target.suffix.lower()
+    if suffix not in SUPPORTED_EXTENSIONS:
+        raise ValueError("Supported formats: PDF, DOCX, TXT and Markdown.")
+
+    if suffix == ".pdf":
+        reader = PdfReader(str(target))
+        for idx, page in enumerate(reader.pages, start=1):
+            cleaned = (page.extract_text() or "").strip()
+            if cleaned:
+                yield {"name": target.name, "text": f"## Page {idx}\n\n{cleaned}", "page": idx, "format": "markdown"}
+        return
+
+    if suffix == ".docx":
+        ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        buf: list[str] = []
+        buf_len = 0
+        block_idx = 1
+        with ZipFile(target) as archive:
+            with archive.open("word/document.xml") as stream:
+                for _, elem in ElementTree.iterparse(stream, events=("end",)):
+                    if elem.tag != f"{ns}p":
+                        continue
+                    text = "".join(n.text or "" for n in elem.findall(f".//{ns}t")).strip()
+                    pstyle = elem.find(f"./{ns}pPr/{ns}pStyle")
+                    style_val = (pstyle.attrib.get(f"{ns}val") if pstyle is not None else "") or ""
+                    elem.clear()
+                    if not text:
+                        continue
+                    if style_val.lower().startswith("heading"):
+                        digits = "".join(ch for ch in style_val if ch.isdigit())
+                        level = max(1, min(int(digits) if digits else 2, 4))
+                        line = f"{'#' * level} {text}"
+                    elif style_val.lower() == "title":
+                        line = f"# {text}"
+                    else:
+                        line = text
+                    buf.append(line)
+                    buf_len += len(line) + 2
+                    if buf_len >= max_block_chars:
+                        yield {"name": target.name, "text": "\n\n".join(buf), "page": block_idx, "format": "markdown"}
+                        buf.clear()
+                        buf_len = 0
+                        block_idx += 1
+        if buf:
+            yield {"name": target.name, "text": "\n\n".join(buf), "page": block_idx, "format": "markdown"}
+        return
+
+    buf = []
+    buf_len = 0
+    block_idx = 1
+    with target.open("r", encoding="utf-8-sig", errors="replace") as fh:
+        for line in fh:
+            buf.append(line.rstrip("\r\n"))
+            buf_len += len(line)
+            if buf_len >= max_block_chars:
+                chunk = "\n".join(buf).strip()
+                if chunk:
+                    yield {"name": target.name, "text": chunk, "page": block_idx, "format": "markdown"}
+                    block_idx += 1
+                buf.clear()
+                buf_len = 0
+    if buf:
+        chunk = "\n".join(buf).strip()
+        if chunk:
+            yield {"name": target.name, "text": chunk, "page": block_idx, "format": "markdown"}
+
+
 def load_example_documents(folder=SAMPLE_DOCS_DIR):
     """Deprecated alias kept empty so startup never auto-attaches files to chats."""
     return []
