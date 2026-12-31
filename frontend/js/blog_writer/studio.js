@@ -22,18 +22,6 @@ async function refreshPastBlogs() {
   }
 }
 
-function exportBlogMarkdown(title, content) {
-  const slug = slugifyBlogTitle(title);
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(
-    new Blob([content], { type: "text/markdown;charset=utf-8" }),
-  );
-  link.download = slug + ".md";
-  link.click();
-  URL.revokeObjectURL(link.href);
-  el("status").textContent = "Exported " + slug + ".md";
-}
-
 function renderBlogStudio(chat, log) {
   chat.isBlogChat = true;
   if (!chat.blogSourceMode) chat.blogSourceMode = "web";
@@ -121,8 +109,10 @@ function renderBlogStudio(chat, log) {
       voiceNext: false,
     };
     chat.turns = [];
-    chat.blogTab = "preview";
+    chat.blogTab = "workflow";
     runQueuedOrNew(chat, job).then(() => {
+      const completed = chat.turns.at(-1)?.data?.answer || "";
+      if (completed && !completed.startsWith("Error:") && !completed.endsWith("Generation stopped.")) chat.blogTab = "preview";
       refreshPastBlogs().then(() => {
         if (conversations[active] === chat) renderTurns();
       });
@@ -189,7 +179,7 @@ function renderBlogStudio(chat, log) {
     const toneSel = document.createElement("select");
     toneSel.className = "mode-control";
     toneSel.setAttribute("aria-label", "Blog tone");
-    ["Clear & technical", "Executive brief", "Storytelling"].forEach((label) => {
+    ["Clear & technical", "Executive brief", "Storytelling", "Conversational", "Professional"].forEach((label) => {
       const o = document.createElement("option");
       o.value = label;
       o.textContent = label;
@@ -597,11 +587,18 @@ function renderBlogStudio(chat, log) {
   exportBtn.type = "button";
   exportBtn.className = "primary-export";
   exportBtn.disabled = !hasBlog;
-  exportBtn.append(icon("download"), document.createTextNode("Export .md"));
+  exportBtn.append(icon("download"), document.createTextNode(hasGeneratedImages(answer) ? "Export .zip" : "Export .md"));
   exportBtn.onclick = () =>
     exportBlogMarkdown(meta.title || chat.blogTopic || "blog", answer);
 
-  actions.append(copyBtn, speakBtn, exportBtn);
+  if (chat.pending) {
+    const stop = stopControl(chat);
+    stop.className = "blog-stop-button";
+    stop.setAttribute("aria-label", "Stop blog generation");
+    actions.append(stop);
+  } else {
+    actions.append(copyBtn, speakBtn, exportBtn);
+  }
   toolbar.append(tabs, actions);
   workspace.append(toolbar);
 
@@ -695,6 +692,7 @@ function renderBlogStudio(chat, log) {
       src.forEach((s) => {
         const card = document.createElement("div");
         card.className = "blog-source-card";
+        if (/^#source-doc-\d+$/.test(s.url || "")) card.id = s.url.slice(1);
         if (s.url && /^https?:\/\//.test(s.url)) {
           const a = document.createElement("a");
           a.href = s.url;
@@ -736,21 +734,14 @@ function renderBlogStudio(chat, log) {
     const article = document.createElement("article");
     article.className = "blog-article";
     article.innerHTML = renderMarkdownToHtml(answer);
-    article.querySelectorAll(".blog-code-copy").forEach((btn) => {
-      btn.onclick = async () => {
-        const codeEl = btn.closest(".blog-code-block")?.querySelector("pre code");
-        if (!codeEl) return;
-        try {
-          await navigator.clipboard.writeText(codeEl.textContent || "");
-          btn.textContent = "Copied!";
-          btn.classList.add("copied");
-          setTimeout(() => {
-            btn.textContent = "Copy";
-            btn.classList.remove("copied");
-          }, 1500);
-        } catch (e) {
-          el("status").textContent = "Clipboard unavailable.";
-        }
+    bindCodeBlockActions(article);
+    article.querySelectorAll(".blog-document-citation").forEach(link => {
+      link.onclick = event => {
+        event.preventDefault();
+        const sourceId = link.getAttribute("href").slice(1);
+        chat.blogTab = "sources";
+        renderTurns();
+        requestAnimationFrame(() => document.getElementById(sourceId)?.scrollIntoView({ block: "center" }));
       };
     });
     body.append(article);

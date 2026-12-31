@@ -1,6 +1,13 @@
 // Local Piper TTS playback queue and Whisper STT microphone dictation.
 
-setIcon(el("mic"), "microphone");
+function setMicrophoneState(recording) {
+  const button = el("mic");
+  setIcon(button, recording ? "microphone" : "microphoneOff");
+  button.setAttribute("aria-pressed", String(recording));
+  button.setAttribute("aria-label", recording ? "Stop recording" : "Start microphone recording");
+  button.title = recording ? "Listening — click to stop" : "Microphone off — click to dictate";
+}
+setMicrophoneState(false);
 let activeAudio = null,
   activeSpeaker = null;
 let voiceReplies = false,
@@ -258,7 +265,7 @@ el("mic").onclick = async () => {
       if (e.data.size) chunks.push(e.data);
     };
     localRecorder.onstart = () => {
-      el("mic").setAttribute("aria-pressed", "true");
+      setMicrophoneState(true);
       el("status").textContent = "Listening and transcribing…";
       transcriptionTimer = setInterval(() => {
         if (!stopped && chunks.length) transcribeSnapshot(false);
@@ -273,7 +280,7 @@ el("mic").onclick = async () => {
       clearTimeout(recordTimer);
       recordingStream?.getTracks().forEach((track) => track.stop());
       recordingStream = null;
-      el("mic").setAttribute("aria-pressed", "false");
+      setMicrophoneState(false);
       el("status").textContent = "Finalizing transcription…";
       try {
         await transcribeSnapshot(true);
@@ -295,7 +302,7 @@ el("mic").onclick = async () => {
       resolveRecording?.();
       recordingDone = null;
       resolveRecording = null;
-      el("mic").setAttribute("aria-pressed", "false");
+      setMicrophoneState(false);
       el("status").textContent = "Microphone recording failed.";
     };
     localRecorder.start(500);

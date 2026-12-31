@@ -10,6 +10,7 @@ const icons = {
   up: `<path d="M7 10v9H3v-9zM7 11l4-7c.9-1.6 3-.9 3 1v4h4.5a2 2 0 0 1 2 2.4l-1.3 6.3a2 2 0 0 1-2 1.6H7"/>`,
   down: `<path d="M7 14V5H3v9zM7 13l4 7c.9 1.6 3 .9 3-1v-4h4.5a2 2 0 0 0 2-2.4l-1.3-6.3a2 2 0 0 0-2-1.6H7"/>`,
   activity: `<path d="M4 12h4l3-7 3 14 3-7h3"/><rect x="2" y="2" width="20" height="20" rx="5"/>`,
+  microphoneOff: `<path d='m3 3 18 18M9 9v3a3 3 0 0 0 5 2M9 5a3 3 0 0 1 6 1v3M5 11a7 7 0 0 0 12 5M19 11a7 7 0 0 1-.2 1.7M12 18v3M9 21h6'/>`,
   microphone: `<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/>`,
 };
 function icon(name) {

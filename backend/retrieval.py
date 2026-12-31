@@ -5,6 +5,7 @@ import math
 import time
 from uuid import uuid4
 
+from backend.jobs import JobCancelled
 from backend.rag_graph import (
     QUERY_STOPWORDS,
     SAMPLE,
@@ -50,6 +51,8 @@ def run_search(data):
                 documents=data.get("documents"),
                 thread_id=tid,
             )
+        except JobCancelled:
+            raise
         except Exception as exc:
             logging.getLogger(__name__).exception("Blog writer failed")
             return {
